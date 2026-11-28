@@ -28,6 +28,8 @@ sealed class SpyglassWindow
     readonly List<string> _history = new();
     string? _item;
     double _retry;
+    string? _pendingLookup;
+    string? _pendingSearch;
 
     public SpyglassWindow(string folder, Action<string> log)
     {
@@ -141,22 +143,47 @@ sealed class SpyglassWindow
     public void Tick()
     {
         // While the data downloads, look again every second so the list fills in by itself.
-        if (!_win.Visible || _list.ItemCount > 0) return;
+        if (!_win.Visible || (_list.ItemCount > 0 && _pendingLookup == null)) return;
         double now = Time.GetTicksMsec() / 1000.0;
         if (now < _retry) return;
         _retry = now + 1;
+        if (_pendingLookup is string pending && Data() is Lookup data)
+        {
+            // Keep the requested ID while the initial download is in flight.
+            // Do not overwrite a search the player edited in the meantime.
+            if (_item == pending)
+            {
+                if (_search.Text == _pendingSearch && data.Items.TryGetValue(pending, out Entry? entry))
+                    _search.Text = entry.Name;
+                Show(pending);
+            }
+            _pendingLookup = null;
+            _pendingSearch = null;
+        }
         Fill();
+        SelectCurrent();
     }
 
-    void Fill()
+    void SelectCurrent()
+    {
+        for (int i = 0; i < _list.ItemCount; i++)
+            if (_list.GetItemMetadata(i).AsString() == _item)
+            {
+                _list.Select(i);
+                _list.EnsureCurrentIsVisible();
+                return;
+            }
+    }
+
+    void Fill(string? includeId = null)
     {
         _list.Clear();
         Lookup? d = Data();
         if (d == null) { _status.Text = $"Item data: {Lookup.State}."; return; }
         Game? game = KitGame.Current;
         string q = _search.Text.Trim();
-        var hits = d.Items.Where(kv => q.Length == 0 || kv.Value.Name.Contains(q, StringComparison.OrdinalIgnoreCase))
-            .OrderBy(kv => q.Length > 0 && !kv.Value.Name.StartsWith(q, StringComparison.OrdinalIgnoreCase)).ThenBy(kv => kv.Value.Name).Take(300).ToList();
+        var hits = d.Items.Where(kv => kv.Key == includeId || q.Length == 0 || kv.Value.Name.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(kv => kv.Key != includeId).ThenBy(kv => q.Length > 0 && !kv.Value.Name.StartsWith(q, StringComparison.OrdinalIgnoreCase)).ThenBy(kv => kv.Value.Name).Take(300).ToList();
         foreach (var (id, e) in hits)
         {
             Item? it = GameItem(game, id);
@@ -207,7 +234,13 @@ sealed class SpyglassWindow
         _plan.Disabled = !on || !Messages.HasListener("course.plan");
         _plan.TooltipText = Messages.HasListener("course.plan") ? "Open Course's planner with this item" : "Install Astrolabe Course to plan items";
         _wiki.Disabled = !on;
-        if (!on) { _title.Text = "Pick an item"; _facts.Text = ""; _icon.Texture = null; return; }
+        if (!on)
+        {
+            _title.Text = id ?? "Pick an item";
+            _facts.Text = id == null ? "" : d == null ? $"Item data: {Lookup.State}." : "This item is not recorded in the source data.";
+            _icon.Texture = null;
+            return;
+        }
 
         Entry e = d!.Items[id!];
         Game? game = KitGame.Current;
@@ -221,7 +254,7 @@ sealed class SpyglassWindow
         Fill(_sources, e.Sources, r => new[] { r.Name, Lookup.Kind(r), Amount(r.Min, r.Max), Chance(r.Chance) });
         Fill(_uses, e.Uses, r => new[] { r.Name, Lookup.Kind(r), r.Min == null ? "" : $"{r.Min:N0}" });
         Fill(_unlocks, e.Unlocks, r => new[] { r.Name, Lookup.Kind(r) });
-        if (e.Sources.Count == 0) Note(_sources, "Nothing in the game gives this item.");
+        if (e.Sources.Count == 0) Note(_sources, "No acquisition sources recorded in the data.");
         if (e.Uses.Count == 0) Note(_uses, "Nothing uses this item.");
         if (e.Unlocks.Count == 0) Note(_unlocks, "Not needed to unlock anything.");
     }
@@ -268,11 +301,20 @@ sealed class SpyglassWindow
         Messages.Publish("course.plan", (_item, (int)_amount.Value));
     }
 
-    /// <summary>Shows an item (sent by another mod, or by Spyglass itself).</summary>
-    public void LookUp(string id)
+    /// <summary>Opens and prefills an item, resolving details by ID rather than by its display name.</summary>
+    public void LookUp(string id, string? name = null)
     {
+        // The source index contains MelvorBase IDs only. Never resolve another
+        // namespace to an unrelated base item that happens to have the same suffix.
+        string local = id.StartsWith("MelvorBase:", StringComparison.Ordinal) ? id["MelvorBase:".Length..] : id;
+        Lookup? data = Data();
+        string query = name ?? (data != null && data.Items.TryGetValue(local, out Entry? entry) ? entry.Name : local);
         _win.Open();
-        string local = id.Contains(':') ? id[(id.LastIndexOf(':') + 1)..] : id;
+        _search.Text = query;
+        Fill(local);
         Go(local);
+        SelectCurrent();
+        _pendingLookup = data == null ? local : null;
+        _pendingSearch = data == null && name == null ? query : null;
     }
 }

@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Mods/Spyglass/Lookup.cs" Link="Lookup.cs" />
+    <Compile Include="../../Mods/Spyglass/SourceSummary.cs" Link="SourceSummary.cs" />
+  </ItemGroup>
+</Project>
