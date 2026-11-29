@@ -101,6 +101,7 @@ public sealed class Step
     [JsonIgnore] public Dictionary<string, double> FailedUntil { get; } = new();
 
     [JsonIgnore] public bool IsSell => Action.Entity == Starter.SellEntity;
+    [JsonIgnore] public bool IsOpen => Action.Entity == Starter.OpenEntity;
     /// <summary>Buy from the shop (Action.Target is the purchase id) until the bank holds Amount of Item.</summary>
     [JsonIgnore] public bool IsShop => Action.Entity == ShopSource.Entity;
     /// <summary>Fight slayer tasks, master after master (Action.Entity is the combat skill).</summary>
@@ -134,6 +135,7 @@ public sealed class Step
     public string GoalText() => Goal switch
     {
         _ when IsSell => $"keep {Amount:N0}, sell the rest",
+        _ when IsOpen => Amount > 0 ? $"keep {Amount:N0}, open the rest" : "open them all",
         Goal.UntilStops => "until it stops by itself",
         Goal.Level => $"until {SkillName} level {Amount}",
         Goal.BankCount => $"until {Amount:N0} {ItemName} in the bank",
@@ -860,6 +862,7 @@ sealed class Queue
     public string Progress(Game? game, Step s)
     {
         if (game == null || s.IsSell) return "";
+        if (s.IsOpen) return $"{BankCount(game, s.Item):N0} in the bank";
         switch (s.Goal)
         {
             case Goal.Level: return $"level {Level(game, s.Skill)} / {s.Amount}";
@@ -1172,6 +1175,19 @@ sealed class Queue
             return Skip(s, $"Sell {s.ItemName}: {sold}");
         }
 
+        if (s.IsOpen)
+        {
+            if (now < s.RetryAt) return false;
+            string why = Starter.Open(game, s.Item, s.Amount, out int opened);
+            if (why.Length == 0) return Done(s, opened > 0 ? $"Opened {opened:N0} {s.ItemName}" : $"{s.Action.Label}: nothing to open", "done");
+            s.RetryAt = now + 10;
+            string state = "waiting: " + why;
+            if (s.State == state) return false;
+            s.State = state;
+            s.Waiting = true;
+            return true;
+        }
+
         if (s.IsShop)
         {
             if (now < s.RetryAt) return false;
@@ -1352,7 +1368,7 @@ sealed class Queue
         if (Reached(game, s)) return Done(s, $"{Label(s)}: done ({s.GoalText()})", "done");
 
         // Never keep going an action the game wouldn't let you start (Course 0.14.2 and older could start locked ones).
-        if (now >= s.ShutCheckAt && !s.IsSell && !s.IsShop)
+        if (now >= s.ShutCheckAt && !s.IsSell && !s.IsShop && !s.IsOpen)
         {
             s.ShutCheckAt = now + 10;
             string shut = Catalog.Shut(game, act);

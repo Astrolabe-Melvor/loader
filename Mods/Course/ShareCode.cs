@@ -14,7 +14,7 @@ namespace Astrolabe.Course;
 /// </summary>
 /// <remarks>
 /// Format: { "loop":false, "steps":[ { "a":"Skill:Action", "area":"Area", "g":"BankCount", "n":100,
-/// "i":"Item", "s":"Skill", "l":1, "gp":"group", "gn":"group name" } ] }. "a" is "Skill:*best" to train a skill, "*sell" to sell "i", "*shop:Purchase" to buy until the bank holds "n" of "i".
+/// "i":"Item", "s":"Skill", "l":1, "gp":"group", "gn":"group name" } ] }. "a" is "Skill:*best" to train a skill, "*sell" to sell "i", "*open" to open "i" down to "n", "*shop:Purchase" to buy until the bank holds "n" of "i".
 /// </remarks>
 static class ShareCode
 {
@@ -28,7 +28,7 @@ static class ShareCode
         {
             var o = new JsonObject
             {
-                ["a"] = s.IsSell ? Starter.SellEntity : s.IsShop ? $"{ShopSource.Entity}:{Catalog.Local(s.Action.Target)}" : $"{Catalog.Local(s.Action.Entity)}:{(s.IsBest ? s.Action.Target : Catalog.Local(s.Action.Target))}",
+                ["a"] = s.IsSell ? Starter.SellEntity : s.IsOpen ? Starter.OpenEntity : s.IsShop ? $"{ShopSource.Entity}:{Catalog.Local(s.Action.Target)}" : $"{Catalog.Local(s.Action.Entity)}:{(s.IsBest ? s.Action.Target : Catalog.Local(s.Action.Target))}",
                 ["g"] = s.Goal.ToString(),
                 ["n"] = s.Amount,
             };
@@ -106,6 +106,13 @@ static class ShareCode
                 if (id == null) { problems.Add($"Unknown item {itemLocal}"); continue; }
                 step.Item = id;
                 step.ItemName = ItemName(id);
+            }
+
+            if (a == Starter.OpenEntity)
+            {
+                step.Action = new ActionRef { Entity = Starter.OpenEntity, Label = $"Open from bank: {step.ItemName}" };
+                steps.Add(step);
+                continue;
             }
 
             if (a == Starter.SellEntity)

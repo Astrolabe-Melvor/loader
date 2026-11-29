@@ -11,6 +11,7 @@ using GamesByMalcs.Melvor2.Components.ItemSales;
 using GamesByMalcs.Melvor2.Data.Items;
 using GamesByMalcs.Melvor2.Data;
 using GamesByMalcs.Melvor2.Entities;
+using GamesByMalcs.Melvor2.Entities.Bank;
 using GamesByMalcs.Melvor2.Entities.Agility;
 using GamesByMalcs.Melvor2.Entities.Astrology;
 using GamesByMalcs.Melvor2.Entities.Combat;
@@ -38,6 +39,8 @@ static class Starter
 {
     /// <summary>Entity id of the pseudo action "sell from the bank".</summary>
     public const string SellEntity = "*sell";
+    /// <summary>Entity id of the pseudo action "open from the bank" (chests, packs, clumps).</summary>
+    public const string OpenEntity = "*open";
 
     /// <summary>Target of the pseudo action "train this skill the fastest way" (picks the action as you level).</summary>
     public const string BestTarget = "*best";
@@ -59,6 +62,33 @@ static class Starter
         if (sell > 0) sale.SellItem(item, sale.GetItemStats(item), sell);
         return "";
     }
+
+    /// <summary>
+    /// Opens a chest or pack in the bank down to keep, with the game's own bank action. "" when that's done, else why
+    /// it waits (a locked stack, its requirements, a full bank). opened: how many it opened.
+    /// </summary>
+    public static string Open(Game game, string itemId, int keep, out int opened)
+    {
+        opened = 0;
+        BankEntity? bank = game.Entities.GetAllObjects().OfType<BankEntity>().FirstOrDefault();
+        if (bank == null) return "the bank could not be found";
+        Item? item = Catalog.FindItem(game, itemId);
+        if (item == null) return "item not found";
+        if (!item.Capabilities.TryGet<OpenableCapability>(out OpenableCapability? cap) || cap == null) return "it can't be opened";
+        IReadonlyItemStack? stack = bank.Inventory.Stacks.FirstOrDefault(st => st.Item == item && !st.IsPlaceholder);
+        if (stack == null) return "";
+        if (stack.IsLocked) return "the bank stack is locked";
+        if (cap.Requirements != null && !cap.Requirements.AreMet)
+            return "needs " + string.Join(", ", cap.Requirements.Conditions.Where(c => !c.IsMet).Select(Catalog.Describe).Where(d => d.Length > 0));
+        int n = ((IInventory)bank.Inventory).GetQuantity(item) - Math.Max(0, keep);
+        if (n <= 0) return "";
+        var res = bank.ItemOpening.OpenItem(item, n);
+        opened = res.Count;
+        return res.WasStopped ? "the bank is full" : "";
+    }
+
+    /// <summary>Whether the item is a chest or pack the bank can open.</summary>
+    public static bool Openable(Item item) => item.Capabilities.TryGet<OpenableCapability>(out OpenableCapability? cap) && cap != null;
 
     /// <summary>The action running right now, or null.</summary>
     public static ActionRef? Current(Game game)

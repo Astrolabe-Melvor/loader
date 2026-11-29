@@ -41,7 +41,7 @@ static class Gear
     /// <summary>Which loadout a combat step wants: its own choice, else the combat default. Null: leave gear alone.</summary>
     public static string? Wanted(Game game, QueueState state, Step s)
     {
-        if (s.Gear == Keep || s.IsSell || !IsCombat(game, s.Action.Entity)) return null;
+        if (s.Gear == Keep || s.IsSell || s.IsOpen || !IsCombat(game, s.Action.Entity)) return null;
         if (s.Gear.Length > 0) return s.Gear;
         return state.SkillGear.TryGetValue(s.Action.Entity, out string? id) && id.Length > 0 ? id : null;
     }

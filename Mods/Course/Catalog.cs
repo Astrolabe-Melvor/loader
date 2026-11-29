@@ -271,7 +271,7 @@ static class Catalog
     /// <summary>The icon of an action, for the table.</summary>
     public static Godot.Texture2D? ActionIcon(Game game, ActionRef r)
     {
-        if (r.Entity == Starter.SellEntity) return null;
+        if (r.Entity is Starter.SellEntity or Starter.OpenEntity) return null;
         SkillChoice? s = Skills(game).FirstOrDefault(x => x.Id == r.Entity);
         if (s == null) return null;
         if (r.Target == Starter.BestTarget) return s.Icon;

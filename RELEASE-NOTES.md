@@ -2,6 +2,9 @@ Extract the zips into the Melvor Idle 2 game folder (next to the game's program)
 
 Already using Melvor Mod Loader? Keep it and extract only the mod zips you want. Astrolabe mods now run on either loader. Update all Astrolabe mods together with this release.
 
+## 0.5.4
+- Course 0.14.5: a new Open from bank step opens chests, packs and clumps (down to an amount you keep). Plan an item uses them: Seaweed plans fishing Seaweed Clumps, then opening them.
+
 ## 0.5.3
 - Spyglass 0.5.0: the tooltip panel matches the game's tooltip, with skill icons, what you can do now first and its rate per hour (with Course), locked ways dimmed with what they need, and a choice of always, while holding Shift, or never. Shift+F10 over an item plans it in Course.
 - Course 0.14.4: training a skill you can't train yet plans what opens it first (Astrology's first constellation needs Woodcutting 8 or Farming 6; the plan trains the quicker one). It waited on "nothing to train yet".

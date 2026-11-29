@@ -134,6 +134,7 @@ sealed class PlanLine
     public bool Drop;                // no skill makes it: a monster drops it (Action is that fight)
     public string Shop = "";         // no skill makes it: bought from the shop (purchase id)
     public string Cost = "";         // shop: what the packs cost in all
+    public string Box = "", BoxName = "";   // no skill makes it: opened from this chest or pack (full item id)
     public bool Gold;                // the "earn GP for the shop" line (Item is GoldLine)
 }
 
@@ -355,6 +356,18 @@ sealed class Planner
         }
         line.Need += need;
 
+        if (best == null && BoxFor(item) is { } opener)
+        {
+            // No skill makes it, but a chest or pack you can get gives it: get those, then open them.
+            line.Box = opener.Box.Id;
+            line.BoxName = opener.Box.DisplayName.ToString();
+            line.Action ??= Containers.Ref(opener.Box);
+            Expand(Local(opener.Box.Id), need / opener.Per, lines, order, seen, depth + 1, root: false);
+            order.Remove(item);
+            order.Add(item);   // after what gets the boxes
+            return;
+        }
+
         if (best == null && !_self && ShopSource.For(_game, item) is { } buy)
         {
             // No skill makes it, but the shop sells it: earn what it costs, then buy it.
@@ -449,6 +462,17 @@ sealed class Planner
 
     public ActionRef? ToAction(PlanData.Rate r) => ChoiceOf(r)?.Ref;
 
+    /// <summary>A chest or pack that gives the item and that you have or an open action gets, the most per open first.</summary>
+    (GamesByMalcs.Melvor2.Data.Items.Item Box, double Per)? BoxFor(string item)
+    {
+        foreach (var (box, per) in Containers.For(_game, item))
+        {
+            string b = Local(box.Id);
+            if (Bank(b) > 0 || _data.Rates.Any(r => !Closed(r) && r.Out.Any(o => o.Item == b && o.PerHour > 0))) return (box, per);
+        }
+        return null;
+    }
+
     ActionChoice? ChoiceOf(PlanData.Rate r)
     {
         string local = r.Id.Contains(':') ? r.Id[(r.Id.IndexOf(':') + 1)..] : r.Id;
@@ -489,6 +513,12 @@ sealed class Planner
             if (l.Gold)
             {
                 steps.Add(new Step { Action = l.Action, Goal = Goal.Gold, Amount = l.Target });
+                continue;
+            }
+            if (l.Box.Length > 0)
+            {
+                // Open every one in the bank: the steps before it got them.
+                steps.Add(new Step { Action = l.Action, Goal = Goal.BankCount, Amount = 0, Item = l.Box, ItemName = l.BoxName });
                 continue;
             }
             if (l.Shop.Length > 0)

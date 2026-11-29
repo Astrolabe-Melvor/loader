@@ -140,7 +140,7 @@ sealed class QueueHud
                 var row = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
                 var icon = new TextureRect
                 {
-                    Texture = Kit.Icon(s.IsSell || s.IsShop ? Catalog.ItemIcon(game!, s.Item) : Catalog.ActionIcon(game!, s.Effective), 18),
+                    Texture = Kit.Icon(s.IsSell || s.IsShop || s.IsOpen ? Catalog.ItemIcon(game!, s.Item) : Catalog.ActionIcon(game!, s.Effective), 18),
                     StretchMode = TextureRect.StretchModeEnum.KeepCentered,
                     CustomMinimumSize = new Vector2(20, 20),
                     MouseFilter = Control.MouseFilterEnum.Ignore,

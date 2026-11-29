@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.4
+- Course 0.14.5: a new step, Open from bank (in Add a step, under Sell from bank): opens a chest, pack or clump down to an amount you keep, with the game's own bank action. It waits while the bank is full or the stack is locked, and says what's missing when you can't open it yet.
+- Course 0.14.5: Plan an item gets items no skill makes from chests and packs you can get: Seaweed for Sushi Base now plans fishing Seaweed Clumps, then opening them (it said "bring it yourself"). Share codes carry the step ("*open"), so the wiki planner's codes use it too.
+- Loader 0.5.4: no changes; released with Course 0.14.5.
+
 ## 0.5.3
 - Spyglass 0.5.0: the "How to get it" panel under item tooltips is redone. It sits in the game's own tooltip frame, joined to the bottom of the tooltip at the same width, with a gold heading and a divider. Each way has its skill's icon (combat for monsters, the container for opened items) and reads short: "Quiet Bend", "Golbin Ambusher, 15%", "Crafting, makes 3" instead of "Rope (Made with Crafting)". With Course installed, what you can do now comes first, the fastest first, with about how many an hour; locked ways are dimmed with what they need ("needs Fishing Level 73"). Show it always, only while holding Shift, or never (a choice under the item list; 0.4.0's off stays off). Shift+F10 over an item opens Course's planner on it.
 - Course 0.14.4: answers Spyglass's tooltip (which ways you can do now, what the rest need, and their rates per hour).

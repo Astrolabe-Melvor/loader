@@ -567,7 +567,7 @@ sealed partial class QueueWindow
     // picker lists (only that action's products and drops, or only the skills it trains), and the amount
     // starts from where you are now. The line under the form says what the step will do before it is added.
 
-    Goal SelectedGoal => _do.IsSell ? Goal.BankCount : _goal.Selected < 0 ? Goal.Minutes : (Goal)_goal.GetItemId(_goal.Selected);
+    Goal SelectedGoal => _do.IsBank ? Goal.BankCount : _goal.Selected < 0 ? Goal.Minutes : (Goal)_goal.GetItemId(_goal.Selected);
 
     void SelectGoal(Goal g)
     {
@@ -634,7 +634,7 @@ sealed partial class QueueWindow
     void OnActionPicked()
     {
         Game? game = KitGame.Current;
-        if (game != null && !_do.IsSell) FillGoals(game, _do.IsTech ? Goal.Technique : _do.IsBest ? Goal.Level : null);
+        if (game != null && !_do.IsBank) FillGoals(game, _do.IsTech ? Goal.Technique : _do.IsBest ? Goal.Level : null);
         RefreshTargets();
         Suggest();
     }
@@ -642,13 +642,14 @@ sealed partial class QueueWindow
     /// <summary>Fills the target picker and shows only the fields the goal uses, in an order that reads as a sentence.</summary>
     void RefreshTargets(string? select = null)
     {
-        bool sell = _do.IsSell;
+        // Sell and Open from bank read "sell/open [item] keep [n]".
+        bool sell = _do.IsBank;
         Goal g = SelectedGoal;
         Game? game = KitGame.Current;
         ActionRef? a = _do.Selected;
 
         _goal.Visible = !sell && _goal.ItemCount > 0;
-        _untilLabel.Text = sell ? "Sell" : "Until";
+        _untilLabel.Text = _do.IsOpen ? "Open" : sell ? "Sell" : "Until";
         _keep.Visible = sell;
         _amount.Visible = sell || g is not (Goal.UntilStops or Goal.Observed);
         _target.Visible = sell || g is Goal.BankCount or Goal.MoreItems or Goal.Level;
@@ -661,8 +662,8 @@ sealed partial class QueueWindow
         if (game != null && sell)
         {
             string? cur = select ?? _target.SelectedId;
-            _target.Placeholder = "Choose an item in the bank";
-            _target.SetItems(BankPicks(game), cur);
+            _target.Placeholder = _do.IsOpen ? "Choose a chest or pack in the bank" : "Choose an item in the bank";
+            _target.SetItems(BankPicks(game, _do.IsOpen), cur);
         }
         else if (game != null && a != null && g == Goal.Level)
         {
@@ -730,7 +731,7 @@ sealed partial class QueueWindow
         if (_loading || game == null) { UpdateSummary(); return; }
         Goal g = SelectedGoal;
         string? id = _target.SelectedId;
-        if (_do.IsSell) { SetAmount(0, 10_000_000, 0); return; }
+        if (_do.IsBank) { SetAmount(0, 10_000_000, 0); return; }
         switch (g)
         {
             case Goal.Level when id != null:
@@ -762,16 +763,18 @@ sealed partial class QueueWindow
         UpdateSummary();
     }
 
-    List<PickItem> BankPicks(Game game)
+    /// <summary>Bank stacks to sell, or with openable only the chests and packs.</summary>
+    List<PickItem> BankPicks(Game game, bool openable = false)
     {
         var list = new List<PickItem>();
         ActionComponent? any = Catalog.AnyAction(game);
         if (any == null) return list;
         foreach (var st in any.Inventory.Stacks)
         {
-            if (st.IsPlaceholder) continue;
+            if (st.IsPlaceholder || (openable && !Starter.Openable(st.Item))) continue;
             int n = any.Inventory.GetQuantity(st.Item);
-            list.Add(new PickItem(st.Item.Id, st.Item.DisplayName.ToString(), st.Item.Icon, st.IsLocked, st.IsLocked ? "locked, never sold" : $"have {n:N0}"));
+            list.Add(new PickItem(st.Item.Id, st.Item.DisplayName.ToString(), st.Item.Icon, st.IsLocked,
+                st.IsLocked ? (openable ? "locked, never opened" : "locked, never sold") : $"have {n:N0}"));
         }
         return list.DistinctBy(x => x.Id).OrderBy(x => x.Text).ToList();
     }
@@ -789,14 +792,21 @@ sealed partial class QueueWindow
         if (game == null) { _summary.Text = ""; return; }
         if (s == null)
         {
-            _summary.Text = _do.IsSell ? "Choose an item to sell." : _do.Selected == null ? "Choose what to do." : "Choose " + (SelectedGoal == Goal.Level ? "a skill." : "an item.");
+            _summary.Text = _do.IsOpen ? "Choose a chest or pack to open." : _do.IsSell ? "Choose an item to sell." : _do.Selected == null ? "Choose what to do." : "Choose " + (SelectedGoal == Goal.Level ? "a skill." : "an item.");
             _summary.AddThemeColorOverride("font_color", Kit.Dim);
             return;
         }
         var warn = new List<string>();
         string text = $"{Queue.Label(s)}, {s.GoalText()}";
-        if (!s.IsSell && !s.IsBest && Finesse.RateNote(game, s.Action) is { Length: > 0 } rate) text += $" ({rate})";
-        if (s.IsSell)
+        if (!s.IsSell && !s.IsOpen && !s.IsBest && Finesse.RateNote(game, s.Action) is { Length: > 0 } rate) text += $" ({rate})";
+        if (s.IsOpen)
+        {
+            int have = Queue.BankCount(game, s.Item);
+            text = $"Opens {Math.Max(0, have - s.Amount):N0} {s.ItemName} when it runs" + (s.Amount > 0 ? $" and keeps {s.Amount:N0}" : "")
+                + ", or what's there by then. Stops when the bank is full.";
+            if (_target.Selected?.Dim == true) warn.Add("That bank stack is locked, so nothing will be opened.");
+        }
+        else if (s.IsSell)
         {
             int have = Queue.BankCount(game, s.Item);
             text = $"Sells {Math.Max(0, have - s.Amount):N0} {s.ItemName} now and keeps {Math.Min(have, s.Amount):N0}.";
@@ -901,13 +911,15 @@ sealed partial class QueueWindow
 
     Step? BuildStep()
     {
-        if (_do.IsSell)
+        if (_do.IsBank)
         {
             PickItem? item = _target.Selected;
             if (item == null) return null;
             return new Step
             {
-                Action = new ActionRef { Entity = Starter.SellEntity, Label = $"Sell from bank: {item.Text}" },
+                Action = _do.IsOpen
+                    ? new ActionRef { Entity = Starter.OpenEntity, Label = $"Open from bank: {item.Text}" }
+                    : new ActionRef { Entity = Starter.SellEntity, Label = $"Sell from bank: {item.Text}" },
                 Goal = Goal.BankCount, Amount = (int)_amount.Value, Item = item.Id, ItemName = item.Text,
             };
         }
@@ -995,11 +1007,11 @@ sealed partial class QueueWindow
         {
             _do.Fill(game);
             _do.Show(s.Action);
-            if (!s.IsSell) FillGoals(game, s.Goal);
+            if (!s.IsSell && !s.IsOpen) FillGoals(game, s.Goal);
             FillGear(game, s.Gear);
             FillWeapons(game, s.Weapon);
             FillStances(game, s.Stance);
-            if (!s.IsSell) FillBelt(s.Action.Entity, s.Belt);
+            if (!s.IsSell && !s.IsOpen) FillBelt(s.Action.Entity, s.Belt);
             _sellOut.ButtonPressed = s.SellOutput;
             _funding.Select((int)s.Funding);
             _reward.ButtonPressed = s.UseRewardMode;
@@ -1112,6 +1124,15 @@ sealed partial class QueueWindow
         foreach (PlanLine l in _plan)
         {
             TreeItem row = _planTable.CreateItem(root);
+            if (l.Box.Length > 0)
+            {
+                row.SetText(0, $"{++n}. Open {l.BoxName} from the bank");
+                row.SetIcon(0, Kit.Icon(Catalog.ItemIcon(game, l.Box)));
+                row.SetText(1, $"{l.Target:N0} {l.ItemName}");
+                row.SetText(2, l.Have.ToString("N0"));
+                row.SetText(3, "instant");
+                continue;
+            }
             if (l.Gold || l.Shop.Length > 0)
             {
                 // Earn GP for the shop, then buy: both are queue steps.
@@ -1713,6 +1734,7 @@ sealed partial class QueueWindow
         foreach (PlanLine l in p.Lines)
             what.Add(l.Gold ? "earn GP for the shop"
                 : l.Shop.Length > 0 ? $"buy {l.ItemName}"
+                : l.Box.Length > 0 ? $"open {l.BoxName}"
                 : l.Drop && l.Action != null ? $"{l.Action.Label} for {l.ItemName}"
                 : l.Rate == null ? $"wait for {l.ItemName}"
                 : $"{l.Rate.Skill}: {l.Rate.Name}");
@@ -2105,7 +2127,7 @@ sealed partial class QueueWindow
         for (int i = 0; i < steps.Count; i++)
         {
             Step s = steps[i];
-            if (s.Done || s.PassedOver || (s.IsBest && s.Action.Target != Starter.BestTarget) || s.IsSlayer || s.IsSell || s.IsShop) continue;
+            if (s.Done || s.PassedOver || (s.IsBest && s.Action.Target != Starter.BestTarget) || s.IsSlayer || s.IsSell || s.IsShop || s.IsOpen) continue;
             if (!Opener.IsShut(game, s.Action)) continue;
             string left = Opener.Uncovered(game, s.Action, steps.Take(i));
             if (left.Length == 0) continue;
@@ -2196,7 +2218,7 @@ sealed partial class QueueWindow
             row.SetText(0, (i + 1).ToString());
             if (game != null)
             {
-                Texture2D? icon = (s.IsSell || s.IsShop) && s.Item.Length > 0 ? Catalog.ItemIcon(game, s.Item) : Catalog.ActionIcon(game, s.Effective);
+                Texture2D? icon = (s.IsSell || s.IsShop || s.IsOpen) && s.Item.Length > 0 ? Catalog.ItemIcon(game, s.Item) : Catalog.ActionIcon(game, s.Effective);
                 row.SetIcon(1, Kit.Icon(icon));
             }
             string extra = DoExtra(game, s);
@@ -2369,7 +2391,7 @@ sealed partial class QueueWindow
 /// <summary>Skill dropdown (with icons) and a searchable action list, filled from the running game.</summary>
 sealed class ActionPicker
 {
-    const string SellId = "*sell", NoneId = "*none", AnyId = Starter.AnyEntity;
+    const string SellId = "*sell", OpenId = "*open", NoneId = "*none", AnyId = Starter.AnyEntity;
     readonly bool _allowNone, _allowSell, _allowBest;
     List<SkillChoice> _skills = new();
     readonly List<string> _skillIds = new();
@@ -2391,6 +2413,9 @@ sealed class ActionPicker
     SkillChoice? Skill => _skills.FirstOrDefault(s => s.Id == SkillId);
 
     public bool IsSell => SkillId == SellId;
+    public bool IsOpen => SkillId == OpenId;
+    /// <summary>Sell or Open from bank: an item in the bank, no action.</summary>
+    public bool IsBank => IsSell || IsOpen;
     public bool IsBest => IsAny || IsTech || ActionPick.SelectedId == Starter.BestTarget || ActionPick.SelectedId == Starter.GoldTarget;
     public bool IsTech => ActionPick.SelectedId?.StartsWith(Finesse.TechPrefix) == true;
     public ActiveAgilityTechnique? SelectedTech =>
@@ -2426,7 +2451,7 @@ sealed class ActionPicker
         SkillBox.Clear();
         _skillIds.Clear();
         if (_allowNone) { SkillBox.AddItem("Nothing"); _skillIds.Add(NoneId); }
-        if (_allowSell) { SkillBox.AddItem("Sell from bank"); _skillIds.Add(SellId); }
+        if (_allowSell) { SkillBox.AddItem("Sell from bank"); _skillIds.Add(SellId); SkillBox.AddItem("Open from bank"); _skillIds.Add(OpenId); }
         if (_allowBest) { SkillBox.AddItem("Any skill (most GP)"); _skillIds.Add(AnyId); }
         foreach (var s in _skills)
         {
@@ -2434,7 +2459,7 @@ sealed class ActionPicker
             if (icon != null) SkillBox.AddIconItem(icon, s.Name); else SkillBox.AddItem(s.Name);
             _skillIds.Add(s.Id);
         }
-        int first = _allowSell ? 1 : 0;
+        int first = _allowSell ? 2 : 0;
         if (SkillBox.ItemCount > first) SkillBox.Select(first);
         FillActions();
     }
@@ -2442,7 +2467,7 @@ sealed class ActionPicker
     void FillActions()
     {
         SkillChoice? s = Skill;
-        ActionPick.Visible = !IsSell && SkillId != NoneId && !IsAny;
+        ActionPick.Visible = !IsBank && SkillId != NoneId && !IsAny;
         if (s == null) { ActionPick.SetItems(Enumerable.Empty<PickItem>()); return; }
         var picks = new List<PickItem>();
         if (_allowBest) picks.Add(new PickItem(Starter.BestTarget, "Fastest XP (switches as you level)", s.Icon, Note: "train"));
@@ -2461,7 +2486,7 @@ sealed class ActionPicker
     public void Show(ActionRef? r)
     {
         if (r == null) { if (_allowNone && SkillBox.ItemCount > 0) { SkillBox.Select(0); FillActions(); } return; }
-        int si = _skillIds.IndexOf(r.Entity == Starter.SellEntity ? SellId : r.Entity);
+        int si = _skillIds.IndexOf(r.Entity == Starter.SellEntity ? SellId : r.Entity == Starter.OpenEntity ? OpenId : r.Entity);
         if (si < 0) return;
         SkillBox.Select(si);
         FillActions();
