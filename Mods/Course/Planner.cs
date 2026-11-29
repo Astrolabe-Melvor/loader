@@ -472,6 +472,17 @@ sealed class Planner
     {
         var steps = new List<Step>();
         var trained = new Dictionary<string, Step>();
+        // One training step per skill (raised to the highest level wanted), one study step per observation.
+        void Add(Step u)
+        {
+            if (u.IsBest && u.Goal == Goal.Level)
+            {
+                string key = Local(u.Action.Entity);
+                if (trained.TryGetValue(key, out Step? t)) t.Amount = Math.Max(t.Amount, u.Amount);
+                else { Step c = u.Copy(); trained[key] = c; steps.Add(c); }
+            }
+            else if (!steps.Any(x => x.Goal == Goal.Observed && x.Item == u.Item)) steps.Add(u.Copy());
+        }
         foreach (PlanLine l in lines)
         {
             if (l.Action == null) continue;
@@ -485,26 +496,13 @@ sealed class Planner
                 steps.Add(new Step { Action = l.Action, Goal = Goal.BankCount, Amount = l.Target, Item = FullId(l), ItemName = l.ItemName });
                 continue;
             }
-            foreach (Step u in l.Unlock ?? new List<Step>())
-            {
-                if (u.IsBest && u.Goal == Goal.Level)
-                {
-                    string key = Local(u.Action.Entity);
-                    if (trained.TryGetValue(key, out Step? t)) t.Amount = Math.Max(t.Amount, u.Amount);
-                    else { Step c = u.Copy(); trained[key] = c; steps.Add(c); }
-                }
-                else if (!steps.Any(x => x.Goal == Goal.Observed && x.Item == u.Item)) steps.Add(u.Copy());
-            }
+            foreach (Step u in l.Unlock ?? new List<Step>()) Add(u);
             if (l.LevelNeeded > 0 && l.Rate != null)
             {
-                if (trained.TryGetValue(l.Rate.Skill, out Step? t)) t.Amount = Math.Max(t.Amount, l.LevelNeeded);
-                else
-                {
-                    var train = TrainStep(l.Rate.Skill, l.LevelNeeded);
-                    if (train == null) continue;
-                    trained[l.Rate.Skill] = train;
-                    steps.Add(train);
-                }
+                // With what opens the skill first, when nothing in it is open yet.
+                var train = Opener.Training(_game, l.Rate.Skill, l.LevelNeeded);
+                if (train == null) continue;
+                foreach (Step u in train) Add(u);
             }
             steps.Add(new Step { Action = l.Action, Goal = Goal.BankCount, Amount = l.Target, Item = FullId(l), ItemName = l.ItemName });
         }

@@ -2,6 +2,10 @@ Extract the zips into the Melvor Idle 2 game folder (next to the game's program)
 
 Already using Melvor Mod Loader? Keep it and extract only the mod zips you want. Astrolabe mods now run on either loader. Update all Astrolabe mods together with this release.
 
+## 0.5.3
+- Spyglass 0.5.0: the tooltip panel matches the game's tooltip, with skill icons, what you can do now first and its rate per hour (with Course), locked ways dimmed with what they need, and a choice of always, while holding Shift, or never. Shift+F10 over an item plans it in Course.
+- Course 0.14.4: training a skill you can't train yet plans what opens it first (Astrology's first constellation needs Woodcutting 8 or Farming 6; the plan trains the quicker one). It waited on "nothing to train yet".
+
 ## 0.5.2
 - Course 0.14.3: no longer starts actions you haven't unlocked. A step checks the game's requirements first and stops, saying what it needs, if something is still locked. Please update.
 - Course 0.14.3: planning a locked item plans its unlock: levels, Astrology training, and studying the constellation until you observe the place.

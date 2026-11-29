@@ -634,6 +634,13 @@ sealed class Queue
         Change(list.Count == 1 ? "add a step" : $"add {list.Count} steps", () => State.Steps.InsertRange(Snap(State.Steps, Math.Clamp(at, 0, State.Steps.Count), up: false), list));
     }
 
+    /// <summary>Puts steps that join a group (they carry its id) inside it, right where they are wanted.</summary>
+    public void InsertInGroup(int at, IEnumerable<Step> steps)
+    {
+        var list = steps.ToList();
+        Change(list.Count == 1 ? "add a step" : $"add {list.Count} steps", () => State.Steps.InsertRange(Math.Clamp(at, 0, State.Steps.Count), list));
+    }
+
     /// <summary>Where a step can go: never between two steps of one group (it goes after the group, or before it).</summary>
     public static int Snap(List<Step> steps, int at, bool up)
     {

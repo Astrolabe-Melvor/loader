@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Godot;
 using MelvorModLoader;
 using Astrolabe.UI;
@@ -18,6 +19,13 @@ public sealed class CourseMod : IMod
     public void OnLoad(ModContext ctx)
     {
         Messages.Subscribe("course.plan", OnPlan);
+        // Spyglass's tooltip asks which ways to get an item you can do now, and their rates.
+        Messages.Subscribe("course.sources", data =>
+        {
+            if (data is not ValueTuple<string, string[], Action<Dictionary<string, (bool, string, double)>>> (string item, string[] keys, var reply)) return;
+            if (PlanData.Loaded == null) PlanData.Get(ctx.Directory, ctx.Log);
+            reply(SourceInfo.For(item, keys));
+        });
         MoveOldData(ctx);
         _queue = new Queue(ctx.Directory, ctx.Log);
         _inbox = new Inbox(ctx.Directory, _queue, ctx.Log);

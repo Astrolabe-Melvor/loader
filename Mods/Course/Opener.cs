@@ -54,12 +54,70 @@ static class Opener
     }
 
     /// <summary>
+    /// Training to a level, with what opens the skill's first action ahead of it when you can't train it at all yet
+    /// (Astrology's first constellation needs Woodcutting or Farming), or null when that can't be planned.
+    /// </summary>
+    public static List<Step>? Training(Game game, string skillName, int level, int depth = 0)
+    {
+        if (Train(game, skillName, level) is not { } train) return null;
+        if (Starters(game, skillName, depth) is not { } first) return null;
+        first.Add(train);
+        return first;
+    }
+
+    static SkillChoice? SkillNamed(Game game, string skillName) =>
+        Catalog.Skills(game).FirstOrDefault(s => Local(s.Id) == skillName || s.Name == skillName);
+
+    /// <summary>
+    /// What opens one of the skill's actions at your level, when none is open: empty when something is (or the skill
+    /// has no actions to check), the quickest way in otherwise, null when there's no way Course can plan.
+    /// </summary>
+    public static List<Step>? Starters(Game game, string skillName, int depth = 0)
+    {
+        SkillChoice? skill = SkillNamed(game, skillName);
+        if (skill == null || skill.Actions.Any(a => Toolbelt.Usable(game, a))) return new List<Step>();
+        string own = Local(skill.Id);
+        List<Step>? best = null;
+        double bestHours = double.MaxValue;
+        foreach (ActionChoice a in skill.Actions)
+        {
+            if (a.Key == null || NeedsOwnLevel(game, a.Ref, own)) continue;
+            List<Step>? way = Steps(game, a.Ref, depth + 1);
+            if (way == null) continue;
+            if (way.Count == 0) return way;
+            double h = way.Sum(s => s.Goal == Goal.Level ? Hours(game, Local(s.Skill), s.Amount) : 1000);
+            if (h < bestHours) { bestHours = h; best = way; }
+        }
+        return best ?? (skill.Actions.Any(a => a.Key != null) ? null : new List<Step>());
+    }
+
+    // The action needs a higher level in its own skill than you have: not a way in.
+    static bool NeedsOwnLevel(Game game, ActionRef r, string own)
+    {
+        try
+        {
+            foreach (ConditionGroup g in Catalog.Groups(game, r))
+                foreach (List<Condition> run in Runs(g))
+                    if (!run.Any(c => c.IsMet) && run.All(c => c is LevelCondition lc && SkillOf(lc) == own)) return true;
+        }
+        catch { return true; }
+        return false;
+    }
+
+    /// <summary>Fastest XP's own training step: shut when nothing in the skill is open at your level.</summary>
+    public static bool IsShut(Game game, ActionRef r) =>
+        r.Target == Starter.BestTarget
+            ? SkillNamed(game, Local(r.Entity)) is { Actions.Count: > 0 } sk && !sk.Actions.Any(a => Toolbelt.Usable(game, a))
+            : Catalog.Shut(game, r).Length > 0;
+
+    /// <summary>
     /// The steps that open the action, or null when something in the way can't be planned (a quest, a toolbelt item
     /// you don't have). An empty list: it's open already.
     /// </summary>
     public static List<Step>? Steps(Game game, ActionRef opens, int depth = 0)
     {
-        if (depth > 2) return null;
+        if (depth > 4) return null;
+        if (opens.Target == Starter.BestTarget) return Starters(game, Local(opens.Entity), depth);
         var steps = new List<Step>();
         try
         {
@@ -91,15 +149,38 @@ static class Opener
         return result;
     }
 
-    // How far off a condition is, so an "or" picks the nearest: levels by levels to go, anything else after them.
-    static int Gap(Game game, Condition c) => c is LevelCondition lc ? Math.Max(0, lc.Level - Level(game, SkillOf(lc))) : 1000;
+    // How far off a condition is, so an "or" picks the quickest: a level by the hours of training to it, anything else
+    // after every level.
+    static double Gap(Game game, Condition c) => c is LevelCondition lc ? Hours(game, SkillOf(lc), lc.Level) : 1e6;
+
+    /// <summary>
+    /// About how long training the skill to the level takes: the XP still to go over the skill's fastest XP per hour
+    /// right now (2,000 an hour where the planner has no rate for it).
+    /// </summary>
+    static double Hours(Game game, string skillLocal, int level)
+    {
+        try
+        {
+            ExperienceComponent? xp = game.Entities.GetAllObjects().OfType<GameEntity>().Where(e => Local(e.Id) == skillLocal)
+                .Select(e => e.Components.Values.OfType<ExperienceComponent>().FirstOrDefault()).FirstOrDefault(x => x != null);
+            if (xp == null) return Math.Max(0, level - Level(game, skillLocal)) * 10.0;
+            double toGo = Math.Max(0, xp.Table.GetXpForLevel(level) - xp.Xp);
+            if (toGo <= 0) return 0;
+            double rate = 0;
+            if (SkillNamed(game, skillLocal) is { } skill)
+                foreach (var (_, v) in Starter.BestScored(game, skill.Id))
+                    if (!double.IsNaN(v) && v > rate) rate = v;
+            return toGo / (rate > 0 ? rate : 2000);
+        }
+        catch { return Math.Max(0, level - Level(game, skillLocal)) * 10.0; }
+    }
 
     static List<Step>? Opening(Game game, Condition c, ActionRef opens, int depth)
     {
         switch (c)
         {
             case LevelCondition lc:
-                return Train(game, SkillOf(lc), lc.Level) is { } train ? new List<Step> { train } : null;
+                return Training(game, SkillOf(lc), lc.Level, depth);
             case ToolbeltItemEquippedCondition t:
                 return Queue.BankCount(game, t.Item.Id) > 0 ? new List<Step>() : null;
             case AstrologyEventStatisticCondition ae when ae.Statistic.Id.Contains("Observed"):
@@ -132,7 +213,22 @@ static class Opener
     /// </summary>
     public static string Uncovered(Game game, ActionRef r, IEnumerable<Step> before)
     {
-        var earlier = before.ToList();
+        // A step passed over (the queue started below it) never runs, so it opens nothing.
+        var earlier = before.Where(s => !s.PassedOver).ToList();
+        if (r.Target == Starter.BestTarget)
+        {
+            // Fastest XP: fine once any of the skill's actions at your level is open or opened by an earlier step.
+            if (SkillNamed(game, Local(r.Entity)) is not { } skill || skill.Actions.Any(a => Toolbelt.Usable(game, a))) return "";
+            string own = Local(skill.Id), first = "";
+            foreach (ActionChoice a in skill.Actions)
+            {
+                if (a.Key == null || NeedsOwnLevel(game, a.Ref, own)) continue;
+                string l = Uncovered(game, a.Ref, earlier);
+                if (l.Length == 0) return "";
+                if (first.Length == 0) first = l;
+            }
+            return first.Length == 0 ? "" : $"nothing in {skill.Name} opens yet ({first})";
+        }
         var left = new List<string>();
         try
         {

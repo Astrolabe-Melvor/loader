@@ -840,7 +840,7 @@ sealed partial class QueueWindow
             // step to the level, a study step for the observation).
             if (EditingStep is { Group.Length: > 0 } ge)
                 text += $". Part of \"{ge.GroupName}\": its action and place stay, so change its amounts, goal or gear";
-            else if (!s.IsBest && !s.IsSlayer && !lockedByBeltOnly && Catalog.Shut(game, s.Action).Length > 0)
+            else if ((!s.IsBest || s.Action.Target == Starter.BestTarget) && !s.IsSlayer && !lockedByBeltOnly && Opener.IsShut(game, s.Action))
             {
                 int at = _editing >= 0 ? _editing : InsertAt();
                 string left = Opener.Uncovered(game, s.Action, _queue.State.Steps.Take(at));
@@ -2105,8 +2105,8 @@ sealed partial class QueueWindow
         for (int i = 0; i < steps.Count; i++)
         {
             Step s = steps[i];
-            if (s.Done || s.PassedOver || s.IsBest || s.IsSlayer || s.IsSell || s.IsShop) continue;
-            if (Catalog.Shut(game, s.Action).Length == 0) continue;
+            if (s.Done || s.PassedOver || (s.IsBest && s.Action.Target != Starter.BestTarget) || s.IsSlayer || s.IsSell || s.IsShop) continue;
+            if (!Opener.IsShut(game, s.Action)) continue;
             string left = Opener.Uncovered(game, s.Action, steps.Take(i));
             if (left.Length == 0) continue;
             int after = -1;
@@ -2132,14 +2132,19 @@ sealed partial class QueueWindow
         Step step = _queue.State.Steps[i];
         List<Step>? open = Opener.Steps(game, step.Action);
         if (open is not { Count: > 0 }) return;
-        if (step.Group.Length > 0) foreach (Step o in open) { o.Group = step.Group; o.GroupName = step.GroupName; }
+        if (step.Group.Length > 0)
+        {
+            // Inside its group, right before it (a plain insert would land after the group).
+            foreach (Step o in open) { o.Group = step.Group; o.GroupName = step.GroupName; }
+            _queue.InsertInGroup(i, open);
+        }
         else
         {
             Step grouped = step.Copy();
             Queue.AsGroup(open.Append(grouped), $"{Queue.Label(step)}, {step.GoalText()}");
             _queue.Replace(i, grouped);
+            _queue.Insert(i, open);
         }
-        _queue.Insert(i, open);
         _selected = i + open.Count;
         Rebuild();
     }

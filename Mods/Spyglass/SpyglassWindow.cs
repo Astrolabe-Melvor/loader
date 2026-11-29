@@ -32,7 +32,7 @@ sealed class SpyglassWindow
     string? _item;
     double _retry;
 
-    public SpyglassWindow(string folder, Action<string> log, bool tips = true, Action<bool>? setTips = null)
+    public SpyglassWindow(string folder, Action<string> log, string tips = "always", Action<string>? setTips = null)
     {
         _folder = folder;
         _log = log;
@@ -62,8 +62,13 @@ sealed class SpyglassWindow
         _status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _status.CustomMinimumSize = new Vector2(280, 0);
         lbox.AddChild(_status);
-        lbox.AddChild(Kit.Check("Show how to get items in the game's tooltips", tips, setTips,
-            "Adds the first few ways to get an item under the game's own item tooltip, and the key that looks it up here."));
+        // Under the game's item tooltips: the first few ways to get the item. Always, only while Shift is held, or never.
+        var modes = new[] { ("always", "Always"), ("shift", "While holding Shift"), ("off", "Never") };
+        var tipPick = new OptionButton { TooltipText = "Adds the first few ways to get an item under the game's own item tooltip: what you can do now first, with about how many an hour (with Course), and the key that looks it up here." };
+        foreach (var (_, label) in modes) tipPick.AddItem(label);
+        tipPick.Select(Math.Max(0, Array.FindIndex(modes, m => m.Item1 == tips)));
+        tipPick.ItemSelected += i => setTips?.Invoke(modes[i].Item1);
+        lbox.AddChild(Kit.Row(Kit.Label("How to get it in tooltips", null, 13, "Dim"), tipPick));
         cols.AddChild(left);
 
         // Right: the item.

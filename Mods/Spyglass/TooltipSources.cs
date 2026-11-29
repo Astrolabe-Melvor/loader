@@ -2,9 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using GamesByMalcs.Melvor2;
 using GamesByMalcs.Melvor2.Components.Inventories;
 using GamesByMalcs.Melvor2.Data.Items;
+using GamesByMalcs.Melvor2.Entities;
 using GamesByMalcs.Melvor2.Entities.Bank;
+using GamesByMalcs.Melvor2.Entities.Combat;
 using GamesByMalcs.Melvor2.Tooltips;
 using GamesByMalcs.Melvor2.UIServices;
 using Godot;
@@ -14,10 +17,10 @@ namespace Astrolabe.Spyglass;
 
 /// <summary>
 /// Adds "How to get it" under the game's item tooltips, and finds the item under the mouse for the Spyglass key.
-/// Nothing in the game's tooltip is moved or changed: the lines are a small panel of our own that follows the tooltip
-/// while it shows. The tooltips are found as the game adds them (no searching the scene every so often), and the
-/// panel only runs while one is showing. If the game changes how its tooltip holds the item, this turns itself off
-/// and says so once in the log.
+/// Nothing in the game's tooltip is moved or changed: the lines are a panel of our own, in the tooltip's own frame,
+/// joined to its bottom edge while it shows. Tooltips are found as the game adds them (no searching the scene every
+/// so often), and the panel only runs while one is showing. If the game changes how its tooltip holds the item, this
+/// turns itself off and says so once in the log.
 /// </summary>
 sealed class TooltipSources
 {
@@ -25,33 +28,47 @@ sealed class TooltipSources
     static readonly PropertyInfo? s_panel = typeof(ItemInfoTooltip).GetProperty("ItemInfo", Hidden);
     static readonly PropertyInfo? s_item = typeof(ItemInfoPanel).GetProperty("Item", Hidden);
     static readonly PropertyInfo? s_stack = typeof(ItemInfoPanel).GetProperty("ItemStack", Hidden);
-    const int MaxLines = 5;
+    const int MaxLines = 5, IconSize = 18;
 
-    readonly string _folder;
+    /// <summary>When the lines show: "always", "shift" (only while Shift is held) or "off".</summary>
+    public string Mode { get; set; } = "always";
+
     readonly Action<string> _log;
     readonly Func<string> _key;
     readonly CanvasLayer _layer;
     readonly PanelContainer _box;
-    readonly Label _text;
+    readonly Label _title, _more;
+    readonly RichTextLabel _lines;
     readonly HashSet<ulong> _hooked = new();
+    readonly Dictionary<string, Texture2D?> _skillIcons = new();
+    Game? _iconsFor;
     ItemInfoTooltip? _shown;
-    bool _following, _broken;
+    bool _following, _broken, _styled;
 
-    /// <summary>Show the lines under item tooltips (Spyglass's own setting).</summary>
-    public bool On { get; set; } = true;
-
-    public TooltipSources(string folder, Action<string> log, Func<string> key)
+    public TooltipSources(Action<string> log, Func<string> key)
     {
-        _folder = folder;
         _log = log;
         _key = key;
         // Above the game's tooltips; it never takes the mouse.
         _layer = new CanvasLayer { Layer = 127, Visible = false, Name = "SpyglassTooltipSources" };
         _box = new PanelContainer { Theme = Kit.Theme, ThemeTypeVariation = "Card", MouseFilter = Control.MouseFilterEnum.Ignore };
-        _text = Kit.Label("", null, 13);
-        _text.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        _text.MouseFilter = Control.MouseFilterEnum.Ignore;
-        _box.AddChild(_text);
+        var col = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        col.AddThemeConstantOverride("separation", 4);
+        _title = Kit.Label("How to get it", Kit.Gold, 15);
+        _lines = new RichTextLabel
+        {
+            FitContent = true, ScrollActive = false, BbcodeEnabled = false, AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            MouseFilter = Control.MouseFilterEnum.Ignore, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+        };
+        _lines.AddThemeFontSizeOverride("normal_font_size", 14);
+        _lines.AddThemeConstantOverride("line_separation", 3);
+        _more = Kit.Label("", Kit.Dim, 12);
+        foreach (Control c in new Control[] { _title, new HSeparator { MouseFilter = Control.MouseFilterEnum.Ignore }, _lines, _more })
+        {
+            c.MouseFilter = Control.MouseFilterEnum.Ignore;
+            col.AddChild(c);
+        }
+        _box.AddChild(col);
         _layer.AddChild(_box);
 
         var tree = (SceneTree)Engine.GetMainLoop();
@@ -88,16 +105,14 @@ sealed class TooltipSources
 
     void Shown(ItemInfoTooltip t)
     {
-        if (!On || _broken || !GodotObject.IsInstanceValid(t) || !t.IsVisibleInTree()) return;
+        if (Mode == "off" || _broken || !GodotObject.IsInstanceValid(t) || !t.IsVisibleInTree()) return;
         try
         {
             if (s_panel == null || s_item == null || s_stack == null) throw new InvalidOperationException("the game's item tooltip no longer holds its item where Spyglass looks");
-            string text = Lines(Bound(t));
-            if (text.Length == 0) { Hide(); return; }
-            _text.Text = text;
+            if (!Fill(Bound(t))) { Hide(); return; }
             _shown = t;
             _layer.Visible = true;
-            Follow();
+            _box.Visible = false;   // placed on the next frame, once its size is known
             if (!_following) { _following = true; ((SceneTree)Engine.GetMainLoop()).ProcessFrame += Follow; }
         }
         catch (Exception e)
@@ -115,7 +130,10 @@ sealed class TooltipSources
         if (_following) { _following = false; ((SceneTree)Engine.GetMainLoop()).ProcessFrame -= Follow; }
     }
 
-    /// <summary>Keeps the panel under the tooltip (it moves with the mouse), or above it when there is no room below.</summary>
+    /// <summary>
+    /// Keeps the panel joined to the bottom of the tooltip (it moves with the mouse), the same width, or on top of it
+    /// when there is no room below. In "shift" mode it shows only while Shift is held.
+    /// </summary>
     void Follow()
     {
         ItemInfoTooltip? t = _shown;
@@ -123,37 +141,139 @@ sealed class TooltipSources
         // The tooltip is a full-screen container; what you see is its first visible child.
         Control? content = t.GetChildren().OfType<Control>().FirstOrDefault(c => c.Visible && !c.TopLevel);
         if (content == null) return;
+        if (!_styled)
+        {
+            // The game's own tooltip frame, so the two read as one piece.
+            _styled = true;
+            if (content is PanelContainer && content.GetThemeStylebox("panel") is StyleBox frame) _box.AddThemeStyleboxOverride("panel", frame);
+        }
+        bool show = Mode == "always" || Mode == "shift" && Input.IsKeyPressed(Key.Shift);
         Transform2D xf = content.GetGlobalTransformWithCanvas();
         Vector2 scale = xf.Scale, at = xf.Origin, size = content.Size * scale;
         _box.Scale = scale;
-        _text.CustomMinimumSize = new Vector2(Mathf.Max(220, content.Size.X - 24), 0);
+        if (Math.Abs(_box.Size.X - content.Size.X) > 0.5f) { _box.CustomMinimumSize = new Vector2(content.Size.X, 0); _box.Size = new Vector2(content.Size.X, 0); }
         _box.ResetSize();
         Vector2 box = _box.Size * scale;
         Vector2 screen = _box.GetViewportRect().Size;
-        float y = at.Y + size.Y + 2;
-        if (y + box.Y > screen.Y) y = at.Y - box.Y - 2;
-        _box.Position = new Vector2(Mathf.Clamp(at.X, 0, Mathf.Max(0, screen.X - box.X)), Mathf.Max(0, y)).Round();
+        float y = at.Y + size.Y;
+        if (y + box.Y > screen.Y) y = at.Y - box.Y;
+        _box.Position = new Vector2(at.X, Mathf.Max(0, y)).Round();
+        _box.Visible = show;
     }
 
-    /// <summary>"How to get it": the first few ways from Spyglass's data, and the key that shows them all.</summary>
-    string Lines(Item? item)
+    // ---- the lines ----
+
+    /// <summary>Writes the panel for an item; false when there is nothing to say.</summary>
+    bool Fill(Item? item)
     {
-        if (item == null) return "";
+        if (item == null) return false;
         // Spyglass's data covers the base game; another namespace's item is never matched to a base one.
-        if (!item.Id.StartsWith("MelvorBase:", StringComparison.Ordinal)) return "";
+        if (!item.Id.StartsWith("MelvorBase:", StringComparison.Ordinal)) return false;
+        string local = item.Id["MelvorBase:".Length..];
         Lookup? data = Lookup.Loaded;
-        if (data == null || !data.Items.TryGetValue(item.Id["MelvorBase:".Length..], out Entry? e) || e.Sources.Count == 0) return "";
-        var lines = new List<string> { "How to get it" };
-        foreach (Ref r in e.Sources.Take(MaxLines))
+        if (data == null || !data.Items.TryGetValue(local, out Entry? e) || e.Sources.Count == 0) return false;
+        Game? game = KitGame.Current;
+
+        // Course knows which you can do now, what the rest need, and about how many an hour each gives.
+        Dictionary<string, (bool Open, string Needs, double PerHour)>? info = null;
+        string[] keys = e.Sources.Select(r => r.Id).Distinct().ToArray();
+        Messages.Publish("course.sources", (local, keys, (Action<Dictionary<string, (bool, string, double)>>)(r => info = r)));
+
+        var rows = e.Sources.Select((r, i) =>
         {
-            string chance = r.Type is "Enemy" or "Dungeon" or "Item" ? SpyglassWindow.Chance(r.Chance) : "";
-            lines.Add($"{r.Name} ({Lookup.Kind(r)}{(chance.Length > 0 && chance != "always" ? ", " + chance : "")})");
+            (bool Open, string Needs, double PerHour) x = info != null && info.TryGetValue(r.Id, out var v) ? v : (true, "", 0);
+            return (Ref: r, x.Open, x.Needs, x.PerHour, Order: i);
+        })
+            // What you can do now first, the fastest of those first; locked ones last.
+            .OrderBy(x => x.Open ? 0 : 1).ThenByDescending(x => x.PerHour).ThenBy(x => x.Order).ToList();
+
+        _lines.Clear();
+        bool first = true;
+        foreach (var x in rows.Take(MaxLines))
+        {
+            if (!first) _lines.Newline();
+            first = false;
+            if (Icon(game, x.Ref) is Texture2D icon)
+            {
+                _lines.AddImage(Kit.Icon(icon, IconSize) ?? icon, IconSize, IconSize);
+                _lines.AddText("  ");
+            }
+            _lines.PushColor(x.Open ? Kit.Text : Kit.Dim);
+            _lines.AddText(Line(x.Ref));
+            _lines.Pop();
+            if (!x.Open && x.Needs.Length > 0)
+            {
+                _lines.PushColor(Kit.Dim);
+                _lines.AddText($"  (needs {x.Needs.Split(", ")[0]})");
+                _lines.Pop();
+            }
+            else if (x.PerHour > 0)
+            {
+                _lines.PushColor(Kit.Good);
+                _lines.AddText($"  about {Rate(x.PerHour)} an hour");
+                _lines.Pop();
+            }
         }
+
         string key = _key();
-        string more = e.Sources.Count > MaxLines ? $"{e.Sources.Count - MaxLines} more" : "";
-        if (key.Length > 0) lines.Add(more.Length > 0 ? $"{more}: {key} shows them all" : $"{key}: look it up in Spyglass");
-        else if (more.Length > 0) lines.Add(more + " in Spyglass");
-        return string.Join("\n", lines);
+        bool plan = Messages.HasListener("course.plan");
+        var foot = new List<string>();
+        if (rows.Count > MaxLines) foot.Add($"{rows.Count - MaxLines} more");
+        if (key.Length > 0 && !key.Contains('+'))
+        {
+            foot.Add($"{key} looks it up");
+            if (plan) foot.Add($"Shift+{key} plans it in Course");
+        }
+        _more.Text = string.Join(", ", foot);
+        _more.Visible = foot.Count > 0;
+        return true;
+    }
+
+    static string Rate(double perHour) => perHour >= 100 ? $"{perHour:N0}" : perHour >= 10 ? $"{perHour:0}" : $"{perHour:0.#}";
+
+    /// <summary>One way to get it, short: the place, the monster, or the skill and how many it makes.</summary>
+    static string Line(Ref r)
+    {
+        string chance = SpyglassWindow.Chance(r.Chance);
+        string odds = chance.Length > 0 && chance != "always" ? ", " + chance : "";
+        string amount = r.Min is double lo ? (r.Max is double hi && hi > lo ? $"{lo:0} to {hi:0}" : $"{lo:0}") : "";
+        return r.Type switch
+        {
+            "ShopPurchase" => "Shop" + (amount.Length > 0 && amount != "1" ? $", {amount} at a time" : ""),
+            "Quest" => $"Quest: {r.Name}",
+            "Item" => $"Opened from {r.Name}{odds}",
+            "Dungeon" => $"{r.Name} (dungeon){odds}",
+            "Enemy" => r.Name + odds,
+            _ when Lookup.Kind(r).StartsWith("Made with") => (r.Skill.Length > 0 ? r.Skill : "Made") + (amount.Length > 0 ? $", makes {amount}" : ""),
+            _ => r.Name + odds,
+        };
+    }
+
+    /// <summary>The icon the game uses for that kind of source: its skill, combat for monsters, or the container item.</summary>
+    Texture2D? Icon(Game? game, Ref r)
+    {
+        if (game == null) return null;
+        if (_iconsFor != game)
+        {
+            _iconsFor = game;
+            _skillIcons.Clear();
+            try
+            {
+                foreach (GameEntity en in game.Entities.GetAllObjects())
+                {
+                    _skillIcons[en.DisplayName.ToString()] = en.Icon;
+                    if (en.Components.Values.Any(c => c is CombatActionComponent)) _skillIcons["*combat"] = en.Icon;
+                }
+            }
+            catch { }
+        }
+        try
+        {
+            if (r.Type is "Enemy" or "Dungeon") return _skillIcons.GetValueOrDefault("*combat");
+            if (r.Type == "Item") return game.Data.GetDataRegistryOutput<Item>().GetAllObjects().FirstOrDefault(i => i.Id.EndsWith(":" + r.Id))?.Icon;
+            return r.Skill.Length > 0 ? _skillIcons.GetValueOrDefault(r.Skill) : null;
+        }
+        catch { return null; }
     }
 
     /// <summary>
