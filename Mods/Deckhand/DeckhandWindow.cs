@@ -21,7 +21,9 @@ sealed class DeckhandWindow
     readonly SpinBox _below, _reserve;
     readonly Button _repairNow, _petNow;
     readonly GridContainer _millGrid;
-    readonly ItemList _log;
+    readonly Tree _log;
+    readonly Control _millRules;
+    readonly Dictionary<string, bool> _logOpen = new();
     bool _filling;
     string _millKey = "";
 
@@ -38,6 +40,7 @@ sealed class DeckhandWindow
         _ranchState.CustomMinimumSize = new Vector2(760, 0);
         ranch.AddChild(_ranchState);
         _pet = Check("Pet animals when they want it", c => c.Pet = _pet!.ButtonPressed);
+        _pet.TooltipText = "Petting raises an animal's happiness; Deckhand does it as soon as one asks.";
         _petNow = Kit.Btn("Pet all now", () => { if (KitGame.Current is Game g) { var r = Hand.Ranch(g); r?.PetAllAnimals(); Refresh(); } });
         ranch.AddChild(Kit.Row(_pet, Kit.Spacer(), _petNow));
         _repair = Check("Repair enclosures when maintenance drops below", c => c.Repair = _repair!.ButtonPressed);
@@ -48,6 +51,7 @@ sealed class DeckhandWindow
         _reserve.TooltipText = "Repairs by rule never take your GP below this.";
         _repairNow = Kit.Btn("Repair all now", () => { if (KitGame.Current is Game g) { _h.DoRanch(g, true); Refresh(); } });
         ranch.AddChild(Kit.Row(_repair, _below, _reserve, Kit.Spacer(), _repairNow));
+        ranch.AddChild(Kit.Indent(Kit.Hint("Repairs pay from the bank and never take your GP below the amount you keep.", 600), 28));
 
         // ---- grain mill ----
         var mill = Card("Grain mill");
@@ -62,22 +66,27 @@ sealed class DeckhandWindow
             if (why.Length > 0) _millState.Text = why;
             Refresh();
         };
-        _restart = Check("Start the mill again when it stopped because it ran out", c => c.MillRestart = _restart!.ButtonPressed);
-        mill.AddChild(Kit.Row(Kit.Label("Make:", null, 13), _product, Kit.Spacer(), _restart));
-        _fill = Check("Keep the mill stocked from the bank:", c => c.MillFill = _fill!.ButtonPressed);
-        mill.AddChild(_fill);
+        _restart = Check("Start the mill again when it runs out", c => c.MillRestart = _restart!.ButtonPressed);
+        mill.AddChild(Kit.Row(Kit.Label("Make", null, 13, "Dim"), _product));
+        mill.AddChild(Kit.WithHint(_restart, "Once the grain is back (from the bank or the farm), the mill starts again by itself."));
+        _fill = Check("Keep the mill stocked from the bank", c => { c.MillFill = _fill!.ButtonPressed; MillDim(); });
+        mill.AddChild(Kit.WithHint(_fill, "Ticked grains go in as the mill has room; \"Leave in the bank\" keeps that many back."));
         _millGrid = new GridContainer { Columns = 5 };
         _millGrid.AddThemeConstantOverride("h_separation", 14);
-        mill.AddChild(_millGrid);
+        _millRules = Kit.Indent(_millGrid, 28);
+        mill.AddChild(_millRules);
 
         // ---- farming ----
         var farm = Card("Farming");
-        _alerts = Check("Tell me (with Beacon) when farming automation or auto-plant can't be paid for, a harvest finds the bank full, or compost runs out", c => c.FarmAlerts = _alerts!.ButtonPressed);
-        farm.AddChild(_alerts);
+        _alerts = Check("Tell me when farming needs me", c => c.FarmAlerts = _alerts!.ButtonPressed);
+        farm.AddChild(Kit.WithHint(_alerts, "With Beacon: when automation or auto-plant can't be paid for, a harvest finds the bank full, or compost runs out."));
 
         // ---- log ----
         var logCard = Card("What Deckhand did");
-        _log = new ItemList { CustomMinimumSize = new Vector2(0, 140), SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        _log = new Tree { Columns = 2, HideRoot = true, SelectMode = Tree.SelectModeEnum.Row, CustomMinimumSize = new Vector2(0, 70) };
+        _log.SetColumnExpand(0, false);
+        _log.SetColumnCustomMinimumWidth(0, 70);
+        Kit.FoldDays(_log, _logOpen);
         logCard.AddChild(_log);
 
         _win.Opened += Refresh;
@@ -91,7 +100,7 @@ sealed class DeckhandWindow
             new TourStep("Ranching", "Pet animals when they want it, and repair enclosures before maintenance gets low. Repairs never take your GP below the amount you set.", () => ranch.GetParent() as Control),
             new TourStep("Grain mill", "Pick what the mill makes; switching handles the stop and collect for you. Deckhand can restart it and refill it from the bank.", () => mill.GetParent() as Control),
             new TourStep("Farming", "With Beacon installed, you get an alert when automation can't be paid for, a harvest finds the bank full, or compost runs out.", () => farm.GetParent() as Control),
-            new TourStep("What it did", "Every job Deckhand did, newest first.", () => _log));
+            new TourStep("What it did", "Every job Deckhand did this session, newest first, by day.", () => _log));
     }
 
     public void Toggle() => _win.Toggle();
@@ -107,11 +116,14 @@ sealed class DeckhandWindow
         return box;
     }
 
-    CheckBox Check(string text, Action<Chores> set)
+    CheckBox Check(string text, Action<Chores> set) => Kit.Check(text, false, _ => Set(set));
+
+    /// <summary>The grain rules only matter while the mill is kept stocked: dim them when it isn't.</summary>
+    void MillDim()
     {
-        var c = new CheckBox { Text = text };
-        c.Toggled += _ => Set(set);
-        return c;
+        bool on = _h.Chores.MillFill;
+        _millRules.Modulate = on ? Colors.White : new Color(1, 1, 1, 0.45f);
+        foreach (var cell in _cells.Values) { cell.Fill.Disabled = !on; cell.Leave.Editable = on; }
     }
 
     void Set(Action<Chores> change)
@@ -149,12 +161,14 @@ sealed class DeckhandWindow
                   + (r.WantPets > 0 ? $"{r.WantPets} animal{(r.WantPets == 1 ? " wants" : "s want")} petting. " : "No animal wants petting. ")
                   + (r.CanRepair ? $"Repairing everything now costs {r.RepairCost}." : "Nothing needs repair.")
                   + (_h.Blocked.Count > 0 ? "\nCan't repair: " + string.Join("; ", _h.Blocked) + "." : "");
-            _ranchState.Modulate = _h.Blocked.Count > 0 ? Kit.Gold : Colors.White;
+            // Green when nothing needs you, yellow when something does.
+            bool ranchNeeds = _h.Blocked.Count > 0 || (r != null && r.Enclosures > 0 && (r.LowestMaintenance * 100 < c.RepairBelow || (r.WantPets > 0 && !c.Pet)));
+            _ranchState.Modulate = r == null || r.Enclosures == 0 ? Kit.Dim : ranchNeeds ? Kit.Gold : Kit.Good;
             _petNow.Disabled = r == null || r.WantPets == 0;
             _repairNow.Disabled = r == null || !r.CanRepair;
 
             var m = _h.MillState(game);
-            if (m == null) { _millState.Text = "No grain mill yet."; ClearGrid(); }
+            if (m == null) { _millState.Text = "No grain mill yet."; _millState.Modulate = Kit.Dim; ClearGrid(); }
             else
             {
                 var (recipe, active, rows) = m.Value;
@@ -178,14 +192,44 @@ sealed class DeckhandWindow
                 if (sel < 0) _product.Text = "Pick a product";
                 }
                 _millState.Text = recipe.Length == 0 ? "No product picked: pick one to start the mill." : $"{recipe}: {(active ? "running" : "stopped")}. What it makes goes straight to the bank.";
+                _millState.Modulate = recipe.Length > 0 && active ? Kit.Good : Kit.Gold;
                 FillGrid(rows);
+                MillDim();
             }
 
-            _log.Clear();
-            foreach (Done d in _h.Log) _log.AddItem($"{d.Time:HH:mm}  {d.Text}", null, false);
-            if (_h.Log.Count == 0) _log.AddItem("Nothing yet this session.", null, false);
+            FillLog();
         }
         finally { _filling = false; }
+    }
+
+    int _logShown = -1;
+
+    /// <summary>What Deckhand did, by day, as tall as it needs to be (rebuilt only when something new happened).</summary>
+    void FillLog()
+    {
+        if (_logShown == _h.Log.Count && _log.GetRoot() != null) return;
+        _logShown = _h.Log.Count;
+        _log.Clear();
+        TreeItem root = _log.CreateItem();
+        foreach (var day in _h.Log.GroupBy(d => d.Time.Date))
+        {
+            TreeItem d = Kit.Day(_log, root, day.Key, $"{day.Count()} job{(day.Count() == 1 ? "" : "s")}", _logOpen, col: 1);
+            foreach (Done x in day)
+            {
+                TreeItem r = _log.CreateItem(d);
+                r.SetText(0, x.Time.ToString("HH:mm"));
+                r.SetCustomColor(0, Kit.Dim);
+                r.SetText(1, x.Text);
+                r.SetTooltipText(1, x.Text);
+            }
+        }
+        if (_h.Log.Count == 0)
+        {
+            TreeItem r = _log.CreateItem(root);
+            r.SetText(1, "Nothing yet this session.");
+            r.SetCustomColor(1, Kit.Dim);
+        }
+        Kit.FitRows(_log, 70, 320);
     }
 
     void ClearGrid()

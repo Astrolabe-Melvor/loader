@@ -107,7 +107,8 @@ sealed class LogPanel
         _time.Text = LogWindow.Span(s.Hours);
         _fold.Text = _t.Options.PanelMin ? "+" : "–";
         _fold.TooltipText = _t.Options.PanelMin ? "Show the rates" : "Fold to one line";
-        foreach (Node n in _lines.GetChildren()) n.QueueFree();
+        // Take the old lines out now: QueueFree alone leaves them in place until the end of the frame, so the panel kept their size.
+        foreach (Node n in _lines.GetChildren()) { _lines.RemoveChild(n); n.QueueFree(); }
         _lines.Visible = !_t.Options.PanelMin;
         if (!_t.Options.PanelMin)
         {

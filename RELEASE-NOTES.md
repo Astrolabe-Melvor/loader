@@ -1,6 +1,18 @@
-Extract the zips into the Melvor Idle 2 game folder (next to Melvor2.exe): the loader first, then any mods. `AstrolabeAll` has everything. Close the game first when updating; your settings are kept.
+Extract the zips into the Melvor Idle 2 game folder (next to the game's program): the loader first, then any mods. `AstrolabeAll` has everything. Linux and Steam Deck: the `-Linux-` zips for the native game, the Windows zips under Proton; mod zips are the same on both. Close the game first when updating; your settings are kept.
 
 Already using Melvor Mod Loader? Keep it and extract only the mod zips you want. Astrolabe mods now run on either loader. Update all Astrolabe mods together with this release.
+
+## 0.5.0
+A look over every mod's window, like Course got in 0.4.5, and Linux support.
+- Linux and Steam Deck: new `AstrolabeLoader-Linux` and `AstrolabeAll-Linux` zips for the native game.
+- All mods: tabbed windows size to each tab; drag the corner to keep a size per tab, double-click it to fit again.
+- Hold 0.7.0: bank tabs show your own tab names, Cleanup groups fold, Shop columns fit, History by day with a filter, and a tour per tab.
+- Beacon 0.5.0: four sections (Alerts, Sound, Discord, Recent), grouped alerts, readable sound names you can hear on hover.
+- Logbook 0.4.0: a Net column, tables that fit, rare drops only by default, past sessions by day with the newest open.
+- Anchor 0.3.0: what changed since the backup before, backups by day, notes edited in place.
+- Spyglass 0.3.0: recipes show what they take, columns fit, a filter for what's in your bank.
+- Deckhand 0.3.0: tidier settings, green or yellow status per section, the log by day.
+- Course 0.14.1 and Loader 0.5.0: small fixes; the Mods menu says what each mod is for.
 
 ## 0.4.5
 - Course 0.14.0: Sacrificial Anvil and Astral Offerings. Steps that don't count items can use them (tick "Mode"); Course turns them on for the step and back after. Most GP uses the anvil by itself (about 5% more GP than selling); Fastest XP when ticked.

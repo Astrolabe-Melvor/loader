@@ -17,7 +17,8 @@ sealed class Sounds
     public const string SkillOwn = "*skill";
     const string BusName = "AstrolabeAlerts";
 
-    public sealed record Choice(string Id, string Name);
+    /// <summary>A sound to pick: its id, a readable name, and the group it's listed under.</summary>
+    public sealed record Choice(string Id, string Name, string Group = "");
 
     readonly string _folder;
     readonly AudioStreamPlayer _player;
@@ -43,7 +44,7 @@ sealed class Sounds
             Directory.CreateDirectory(_folder);
             foreach (string f in Directory.GetFiles(_folder).Where(f => f.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase)
                          || f.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase)).OrderBy(f => f))
-                list.Add(new Choice("file:" + Path.GetFileName(f), "Yours: " + Path.GetFileNameWithoutExtension(f)));
+                list.Add(new Choice("file:" + Path.GetFileName(f), Path.GetFileNameWithoutExtension(f), "Your sounds"));
         }
         catch { }
         return _list = list;
@@ -65,8 +66,21 @@ sealed class Sounds
             if (into.Any(c => c.Id == id)) continue;
             string group = dir[(dir.LastIndexOf('/') + 1)..];
             string name = Path.GetFileNameWithoutExtension(f);
-            into.Add(new Choice(id, group == "SkillLevelUps" ? $"Game: {name} level up" : $"Game: {Spaced(name)}"));
+            // The order stays as found (alerts without a chosen sound get theirs by position); only the names are tidied.
+            into.Add(group == "SkillLevelUps"
+                ? new Choice(id, $"{Spaced(name)} level up", "Level-up sounds")
+                : new Choice(id, Friendly(name), group == "Notifications" ? "Game notifications" : $"Game {Spaced(group).ToLowerInvariant()} sounds"));
         }
+    }
+
+    /// <summary>"notificaton_soft_2" reads as "Notification soft 2", "back_001" as "Back 1".</summary>
+    static string Friendly(string name)
+    {
+        string s = Spaced(name.Replace("notificaton", "notification"));
+        var words = s.Split(new[] { '_', '-', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(w => w.All(char.IsDigit) ? (w.TrimStart('0').Length > 0 ? w.TrimStart('0') : "0") : w.ToLowerInvariant());
+        string joined = string.Join(" ", words);
+        return joined.Length == 0 ? name : char.ToUpperInvariant(joined[0]) + joined[1..];
     }
 
     static string Spaced(string s) =>

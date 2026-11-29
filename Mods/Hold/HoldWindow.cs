@@ -25,6 +25,11 @@ sealed class HoldWindow
     int _tab;
 
     readonly Label _summary, _due, _ruleFor, _soldTotal;
+    OptionButton _soldShow = null!;
+    Control _soldTop = null!;
+    readonly Dictionary<string, bool> _soldOpen = new();
+    readonly Dictionary<string, bool> _cleanOpen = new();
+    List<string> _tabNames = new();
     readonly HFlowContainer _tabs;
     readonly LineEdit _search;
     readonly OptionButton _show, _rule;
@@ -53,6 +58,7 @@ sealed class HoldWindow
     {
         _k = k;
         _win = new KitWindow("Hold", "what your bank is worth, what to keep, and what to buy", new Vector2(980, 0));
+        _win.SetPage("tab0");   // each tab has its own size
         _win.SetHelp(Help.Text);
 
         var tabRow = new HBoxContainer();
@@ -86,7 +92,7 @@ sealed class HoldWindow
 
         _table = new Tree { Columns = 6, ColumnTitlesVisible = true, HideRoot = true, SelectMode = Tree.SelectModeEnum.Row, CustomMinimumSize = new Vector2(0, 300), SizeFlagsVertical = Control.SizeFlags.ExpandFill };
         string[] cols = { "Item", "In the bank", "Sells for", "Worth", "Tab", "Rule" };
-        int[] widths = { 280, 110, 100, 120, 60, 200 };
+        int[] widths = { 260, 100, 90, 100, 130, 190 };
         for (int c = 0; c < cols.Length; c++)
         {
             _table.SetColumnTitle(c, cols[c]);
@@ -113,9 +119,7 @@ sealed class HoldWindow
         _due = Kit.Label("", null, 13, "Dim");
         _due.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         _sellRules = Kit.Btn("Sell by my rules now", () => { if (KitGame.Current is Game g) _k.SellByRules(g, auto: false); }, action: true);
-        _auto = new CheckBox { Text = "Sell by my rules automatically" };
-        _auto.TooltipText = "Checked every 10 seconds while you play. Locked bank stacks are never sold.";
-        _auto.Toggled += on => _k.SetAuto(on);
+        _auto = Kit.Check("Sell by my rules automatically", false, on => _k.SetAuto(on), "Checked every 10 seconds while you play. Locked bank stacks are never sold.");
         bank.AddChild(Kit.Row(_due, _auto, _sellRules));
 
         // Bury all and Open all: a confirm line first, saying what they would use and give.
@@ -147,13 +151,14 @@ sealed class HoldWindow
 
         _shop = new Tree { Columns = 5, ColumnTitlesVisible = true, HideRoot = true, SelectMode = Tree.SelectModeEnum.Row, CustomMinimumSize = new Vector2(0, 280), SizeFlagsVertical = Control.SizeFlags.ExpandFill };
         string[] shcols = { "Purchase", "Category", "Costs", "Status", "Rule" };
-        int[] shw = { 240, 120, 200, 260, 160 };
+        int[] shw = { 230, 110, 150, 210, 160 };
         for (int c = 0; c < shcols.Length; c++)
         {
             _shop.SetColumnTitle(c, shcols[c]);
             _shop.SetColumnTitleAlignment(c, HorizontalAlignment.Left);
             _shop.SetColumnCustomMinimumWidth(c, shw[c]);
-            _shop.SetColumnExpand(c, c is 0 or 1 or 3);
+            _shop.SetColumnExpand(c, c is 0 or 3 or 4);
+            _shop.SetColumnClipContent(c, true);
         }
         _shop.ItemSelected += () => SelectOffer(_shop.GetSelected()?.GetMetadata(0).AsString());
         shop.AddChild(_shop);
@@ -191,21 +196,27 @@ sealed class HoldWindow
         _buyDue = Kit.Label("", null, 13, "Dim");
         _buyDue.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         _buyDue.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        _ruleAll = Kit.Btn("Rule: buy every upgrade listed", RuleAllUpgrades);
-        _ruleAll.TooltipText = "Gives every upgrade in the table above (not owned yet) the rule 'Buy as soon as I can'.";
-        _autoBuy = new CheckBox { Text = "Buy by my shop rules automatically" };
-        _autoBuy.TooltipText = "Checked every 10 seconds while you play. Never spends below your reserves or an item's keep amount.";
-        _autoBuy.Toggled += on => _k.SetAutoBuy(on);
+        _ruleAll = Kit.Ask("Add a buy rule to every upgrade shown", "Press again to add them", RuleAllUpgrades);
+        _ruleAll.TooltipText = "Gives every upgrade in the table above that you don't own yet the rule 'Buy as soon as I can'. Filter the table first to pick which.";
+        _autoBuy = Kit.Check("Buy by my shop rules automatically", false, on => _k.SetAutoBuy(on), "Checked every 10 seconds while you play. Never spends below your reserves or an item's keep amount.");
         _buyRules = Kit.Btn("Buy by my rules now", () => { if (KitGame.Current is Game g) Report(_k.Shop.BuyByRules(g, auto: false)); }, action: true);
         shop.AddChild(Kit.Row(_buyDue, _ruleAll, _autoBuy, _buyRules));
 
         // ---- history ----
         var sold = Panel(2);
         _soldTotal = Kit.Label("", null, 14);
+        _soldShow = new OptionButton { CustomMinimumSize = new Vector2(220, 0) };
+        foreach (string s in new[] { "Sales and purchases", "Only sales", "Only purchases" }) _soldShow.AddItem(s);
+        _soldShow.ItemSelected += _ => FillSold();
+        _soldTop = Kit.Row(Kit.Label("Show", null, 13, "Dim"), _soldShow, Kit.Spacer(),
+            WithTip(Kit.Btn("Open all", () => Kit.FoldAll(_sold!, false)), "Open every day"),
+            WithTip(Kit.Btn("Fold all", () => Kit.FoldAll(_sold!, true)), "Fold every day"));
         sold.AddChild(_soldTotal);
-        _sold = new Tree { Columns = 5, ColumnTitlesVisible = true, HideRoot = true, CustomMinimumSize = new Vector2(0, 420), SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        sold.AddChild(_soldTop);
+        _sold = new Tree { Columns = 5, ColumnTitlesVisible = true, HideRoot = true, SelectMode = Tree.SelectModeEnum.Row, CustomMinimumSize = new Vector2(0, 420), SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        Kit.FoldDays(_sold, _soldOpen);
         string[] scol = { "Time", "What", "Amount", "GP", "Paid with" };
-        int[] sw = { 120, 300, 90, 110, 220 };
+        int[] sw = { 90, 300, 90, 110, 220 };
         for (int c = 0; c < scol.Length; c++)
         {
             _sold.SetColumnTitle(c, scol[c]);
@@ -223,7 +234,7 @@ sealed class HoldWindow
         clean.AddChild(_cleanSummary);
         _clean = new Tree { Columns = 5, ColumnTitlesVisible = true, HideRoot = true, SelectMode = Tree.SelectModeEnum.Row, CustomMinimumSize = new Vector2(0, 280), SizeFlagsVertical = Control.SizeFlags.ExpandFill };
         string[] ccol = { "Item", "Why", "In the bank", "Keep", "Sells for" };
-        int[] cw = { 300, 330, 100, 70, 110 };
+        int[] cw = { 280, 260, 100, 70, 110 };
         for (int c = 0; c < ccol.Length; c++)
         {
             _clean.SetColumnTitle(c, ccol[c]);
@@ -231,6 +242,14 @@ sealed class HoldWindow
             _clean.SetColumnCustomMinimumWidth(c, cw[c]);
             _clean.SetColumnExpand(c, c is 0 or 1);
         }
+        _clean.ItemCollapsed += it => { if (it.GetMetadata(0).AsString().StartsWith("group:")) _cleanOpen[it.GetMetadata(0).AsString()] = !it.Collapsed; };
+        _clean.ItemSelected += () =>
+        {
+            TreeItem? it = _clean.GetSelected();
+            if (it == null || !it.GetMetadata(0).AsString().StartsWith("group:")) return;
+            it.Collapsed = !it.Collapsed;
+            Callable.From(() => _clean.DeselectAll()).CallDeferred();
+        };
         _clean.ItemEdited += () =>
         {
             TreeItem? it = _clean.GetEdited();
@@ -260,22 +279,48 @@ sealed class HoldWindow
         timer.Timeout += () =>
         {
             if (_win.Visible && _tab == 1 && KitGame.Current is Game g) RefreshShop(g);
+            // Bank tabs can be renamed in the game: pick the new names up while the Bank tab is open.
+            if (_win.Visible && _tab == 0 && KitGame.Current is Game bg && !_k.TabNames(bg).SequenceEqual(_tabNames)) Refresh();
             if (_win.Visible && _tab == 3 && !Cleanup.Ready) FillCleanup();   // the item data is still downloading, or retrying
         };
         _win.Root.AddChild(timer);
         _k.Changed += () => { if (_win.Visible) Refresh(); };
 
-        _win.SetTour(
-            new TourStep("What Hold does", "Hold shows what your bank is worth, sells what you don't need by rules you set, and buys shop upgrades and supplies when you can afford them."),
-            new TourStep("Bank tabs", "Your bank's tabs with what each is worth. Click one to see only that tab.", () => _tabs, () => Show(0)),
-            new TourStep("Your bank", "Every item, most valuable first. Search, or show only items with or without a rule. Pick a row to work on it.", () => _table, () => Show(0)),
-            new TourStep("Rules", "Give the picked item a rule: keep some and sell the rest, or junk (always sell it all). [b]Sell all now[/b] sells it straight away.", () => _rule.GetParent() as Control, () => Show(0)),
-            new TourStep("Selling", "[b]Sell by my rules now[/b] applies every rule once. Tick the box to do it every 10 seconds while you play. Locked bank stacks are never sold.", () => _sellRules.GetParent() as Control, () => Show(0)),
-            new TourStep("Bury all, Open all", "Bury every buryable item for its currency, or open every chest and pack. A line says what they'd use and give before anything happens.", () => buryBtn.GetParent() as Control, () => Show(0)),
-            new TourStep("Cleanup", "What in your bank is safe to sell: spare copies of gear, gear you've outgrown, and items nothing uses. Tick them, then sell now or give them a rule.", () => _clean, () => Show(3)),
-            new TourStep("The shop", "Every purchase you can see. Pick one to buy it, or give it a rule like \"buy as soon as I can\".", () => _shop, () => Show(1)),
-            new TourStep("Buy order and reserves", "Which rules buy first when money is short, and how much gold or other currency to always keep back.", () => _order.GetParent() as Control, () => Show(1)),
-            new TourStep("History", "Everything Hold sold or bought, and for how much.", () => _sold, () => Show(2)));
+        _win.SetTours(
+            ("The basics (start here)", new[]
+            {
+                new TourStep("What Hold does", "Hold shows what your bank is worth, sells what you don't need by rules you set, and buys shop upgrades and supplies when you can afford them. Each tab has its own tour under [b]Tour[/b]."),
+                new TourStep("Tabs", "[b]Bank[/b]: what you have and your keep-or-sell rules. [b]Cleanup[/b]: what's safe to sell. [b]Shop[/b]: buy rules. [b]History[/b]: everything Hold sold or bought.", () => _tabButtons[0].GetParent() as Control, () => Show(0)),
+                new TourStep("Your bank", "Every item, most valuable first. Pick a row to give it a rule or sell it.", () => _table, () => Show(0)),
+                new TourStep("Selling by rules", "[b]Sell by my rules now[/b] applies every rule once; tick the box to do it every 10 seconds while you play. Locked bank stacks are never sold.", () => _sellRules.GetParent() as Control, () => Show(0)),
+            }),
+            ("Bank", new[]
+            {
+                new TourStep("Bank tabs", "Your bank's tabs, named as in the game, with what each is worth. Click one to see only that tab; rename a tab in the game and it changes here too.", () => _tabs, () => Show(0)),
+                new TourStep("Search and show", "Search by name, or show only items with a rule, without one, or worth nothing to sell.", () => _search.GetParent() as Control, () => Show(0)),
+                new TourStep("Your bank", "Every item with what it sells for, its worth, its tab and its rule. The top row starts picked.", () => _table, () => Show(0)),
+                new TourStep("Rules", "Give the picked item a rule: keep some and sell the rest, or junk (always sell it all). [b]Sell all[/b] sells it straight away.", () => _rule.GetParent() as Control, () => Show(0)),
+                new TourStep("Selling", "What your rules would sell now. [b]Sell by my rules now[/b] does it once; the box does it every 10 seconds while you play.", () => _sellRules.GetParent() as Control, () => Show(0)),
+                new TourStep("Bury all, Open all", "Bury every buryable item for its currency, or open every chest and pack. A line says what they'd use and give, and nothing happens until you confirm.", () => buryBtn.GetParent() as Control, () => Show(0)),
+            }),
+            ("Cleanup", new[]
+            {
+                new TourStep("What's safe to sell", "Spare copies of gear, gear you've outgrown, and items nothing uses, in groups that fold (click one). Hover a group's name for exactly what it means. Locked stacks are never listed.", () => _clean, () => Show(3)),
+                new TourStep("Sell or make a rule", "Tick items, then sell them down to the Keep amount now, or give them a rule so selling by rules takes care of them from now on.", () => _cleanSell.GetParent() as Control, () => Show(3)),
+            }),
+            ("Shop", new[]
+            {
+                new TourStep("Find a purchase", "Search, show what you can buy now, upgrades, items or what has a rule, and pick a category.", () => _shopSearch.GetParent() as Control, () => Show(1)),
+                new TourStep("The shop", "Every purchase you can see with its cost, whether you can buy it, and its rule. Hover a category for its section.", () => _shop, () => Show(1)),
+                new TourStep("Rules and buying", "Give the picked purchase a rule (buy as soon as I can, buy once, or keep some stocked), or buy it now.", () => _buyRule.GetParent() as Control, () => Show(1)),
+                new TourStep("Buy order and reserves", "Which rules buy first when money is short, and how much gold or other currency to always keep back.", () => _order.GetParent() as Control, () => Show(1)),
+                new TourStep("Buying by rules", "What your rules would buy now. [b]Buy by my rules now[/b] does it once; the box does it every 10 seconds. [b]Add a buy rule to every upgrade shown[/b] asks twice.", () => _buyRules.GetParent() as Control, () => Show(1)),
+            }),
+            ("History", new[]
+            {
+                new TourStep("Totals", "What Hold sold and spent today, and since you started using it. Show only sales or only purchases.", () => _soldTop, () => Show(2)),
+                new TourStep("By day", "Every sale and purchase, newest first. Each day folds (click it) and says what was sold and spent; today and yesterday start open.", () => _sold, () => Show(2)),
+            }));
     }
 
     public void Toggle() => _win.Toggle();
@@ -299,6 +344,7 @@ sealed class HoldWindow
             _panels[i].Visible = i == which;
             _tabButtons[i].SetPressedNoSignal(i == which);
         }
+        _win.SetPage("tab" + which);
         Refresh();
     }
 
@@ -307,6 +353,8 @@ sealed class HoldWindow
         double a = Math.Abs(v);
         return a >= 1e9 ? $"{v / 1e9:0.##}B" : a >= 1e6 ? $"{v / 1e6:0.##}M" : a >= 1e4 ? $"{v / 1e3:0.#}k" : $"{v:N0}";
     }
+
+    string TabName(int tab) => tab >= 0 && tab < _tabNames.Count ? _tabNames[tab] : $"Tab {tab + 1}";
 
     string RuleText(string id) =>
         !_k.Book.Keep.TryGetValue(id, out long keep) ? "" : keep == 0 ? "junk: sell all" : $"keep {keep:N0}, sell the rest";
@@ -326,7 +374,8 @@ sealed class HoldWindow
         var (used, max) = _k.Slots(game);
         _summary.Text = $"{used} of {max} slots used. The bank sells for {Num(_rows.Sum(r => r.Worth))} GP in all.";
 
-        // One button per bank tab with what it is worth; click to show just that tab.
+        // One button per bank tab, named as in the game, with what it is worth; click to show just that tab.
+        _tabNames = _k.TabNames(game);
         foreach (Node n in _tabs.GetChildren()) { _tabs.RemoveChild(n); n.QueueFree(); }
         var all = Kit.Btn("All tabs", () => { _tabFilter = -1; Refresh(); });
         all.ThemeTypeVariation = "Tab";
@@ -336,11 +385,11 @@ sealed class HoldWindow
         foreach (var g in _rows.GroupBy(r => r.Tab).OrderBy(g => g.Key))
         {
             int tab = g.Key;
-            var b = Kit.Btn($"{Num(g.Sum(r => r.Worth))} GP", () => { _tabFilter = tab; Refresh(); });
-            b.Icon = Kit.Icon(g.First().Item.Icon, 18);
+            var b = Kit.Btn($"{TabName(tab)}  {Num(g.Sum(r => r.Worth))}", () => { _tabFilter = tab; Refresh(); });
+            b.Icon = Kit.Icon(g.OrderByDescending(r => r.Worth).First().Item.Icon, 18);
             b.ThemeTypeVariation = "Tab";
             b.ToggleMode = true;
-            b.TooltipText = $"Tab {tab + 1}: {g.Count()} stacks";
+            b.TooltipText = $"Tab {tab + 1}: {TabName(tab)}, {g.Count()} stacks worth {Num(g.Sum(r => r.Worth))} GP";
             b.SetPressedNoSignal(_tabFilter == tab);
             _tabs.AddChild(b);
         }
@@ -348,7 +397,7 @@ sealed class HoldWindow
         var due = _k.Due(game);
         _due.Text = _k.Book.Keep.Count == 0
             ? "No rules yet. Pick an item below the table to give it one."
-            : due.Count == 0 ? $"{_k.Book.Keep.Count} rules. Nothing to sell right now."
+            : due.Count == 0 ? $"{_k.Book.Keep.Count} {(_k.Book.Keep.Count == 1 ? "rule" : "rules")}. Nothing to sell right now."
             : $"{_k.Book.Keep.Count} {(_k.Book.Keep.Count == 1 ? "rule" : "rules")}. Would sell {due.Count} {(due.Count == 1 ? "stack" : "stacks")} now for about {Num(due.Sum(d => d.Sell * d.Row.Price))} GP.";
         _sellRules.Disabled = due.Count == 0;
         Fill();
@@ -369,7 +418,9 @@ sealed class HoldWindow
             3 => rows.Where(r => r.Price == 0),
             _ => rows,
         };
-        foreach (Row r in rows.OrderByDescending(r => r.Worth).ThenBy(r => r.Name))
+        var shownRows = rows.OrderByDescending(r => r.Worth).ThenBy(r => r.Name).ToList();
+        if (_selected == null || shownRows.All(r => r.Item.Id != _selected)) _selected = shownRows.FirstOrDefault()?.Item.Id;
+        foreach (Row r in shownRows)
         {
             TreeItem t = _table.CreateItem(root);
             t.SetMetadata(0, r.Item.Id);
@@ -378,7 +429,8 @@ sealed class HoldWindow
             t.SetText(1, r.Qty.ToString("N0"));
             t.SetText(2, r.Price > 0 ? Num(r.Price) : "nothing");
             t.SetText(3, r.Worth > 0 ? Num(r.Worth) : "");
-            t.SetText(4, (r.Tab + 1).ToString());
+            t.SetText(4, TabName(r.Tab));
+            t.SetTooltipText(4, $"Tab {r.Tab + 1}: {TabName(r.Tab)}");
             t.SetText(5, r.Locked ? "locked, never sold" : RuleText(r.Item.Id));
             t.SetCustomColor(4, Kit.Dim);
             if (r.Locked) t.SetCustomColor(5, Kit.Dim);
@@ -422,26 +474,38 @@ sealed class HoldWindow
         TreeItem root = _sold.CreateItem();
         var today = _k.Book.Sold.Where(s => s.Time.Date == DateTime.Today).ToList();
         var spent = _k.Book.Bought.Where(b => b.Time.Date == DateTime.Today).ToList();
-        _soldTotal.Text = $"Today: sold {Num(today.Sum(s => s.Gp))} GP in {today.Count} sales, spent {Num(spent.Sum(b => b.Gp))} GP on {spent.Count} purchases. "
-            + $"All kept: sold {Num(_k.Book.Sold.Sum(s => s.Gp))} GP, spent {Num(_k.Book.Bought.Sum(b => b.Gp))} GP.";
-        var lines = _k.Book.Sold.Select(s => (s.Time, What: "Sold " + s.Name + (s.Auto ? " (by rule)" : ""), Qty: s.Qty, Gp: s.Gp, Paid: ""))
-            .Concat(_k.Book.Bought.Select(b => (b.Time, What: "Bought " + b.Name + (b.Auto ? " (by rule)" : ""), Qty: (long)b.Qty, Gp: -b.Gp, Paid: b.Cost)))
-            .OrderByDescending(l => l.Time);
-        foreach (var l in lines)
+        _soldTotal.Text = $"Today: sold {Num(today.Sum(s => s.Gp))} GP, spent {Num(spent.Sum(b => b.Gp))} GP. "
+            + $"Since you started using Hold: sold {Num(_k.Book.Sold.Sum(s => s.Gp))} GP, spent {Num(_k.Book.Bought.Sum(b => b.Gp))} GP.";
+        int show = _soldShow.Selected;
+        var none = Enumerable.Empty<(DateTime Time, string What, long Qty, long Gp, string Paid)>();
+        var lines = (show == 2 ? none : _k.Book.Sold.Select(s => (s.Time, What: "Sold " + s.Name + (s.Auto ? " (by rule)" : ""), Qty: s.Qty, Gp: s.Gp, Paid: "")))
+            .Concat(show == 1 ? none : _k.Book.Bought.Select(b => (b.Time, What: "Bought " + b.Name + (b.Auto ? " (by rule)" : ""), Qty: (long)b.Qty, Gp: -b.Gp, Paid: b.Cost)))
+            .OrderByDescending(l => l.Time).ToList();
+        foreach (var day in lines.GroupBy(l => l.Time.Date))
         {
-            TreeItem t = _sold.CreateItem(root);
-            t.SetText(0, l.Time.ToString("MMM d HH:mm"));
-            t.SetText(1, l.What);
-            t.SetText(2, l.Qty.ToString("N0"));
-            t.SetText(3, l.Gp > 0 ? "+" + Num(l.Gp) : l.Gp < 0 ? "-" + Num(-l.Gp) : "");
-            t.SetCustomColor(3, l.Gp >= 0 ? Kit.Gold : Kit.Bad);
-            t.SetText(4, l.Paid);
-            t.SetCustomColor(4, Kit.Dim);
+            long gotGp = day.Where(l => l.Gp > 0).Sum(l => l.Gp), paidGp = -day.Where(l => l.Gp < 0).Sum(l => l.Gp);
+            var parts = new List<string>();
+            if (gotGp > 0) parts.Add($"sold {Num(gotGp)} GP");
+            if (paidGp > 0) parts.Add($"spent {Num(paidGp)} GP");
+            if (parts.Count == 0) parts.Add($"{day.Count()} line{(day.Count() == 1 ? "" : "s")}");
+            TreeItem d = Kit.Day(_sold, root, day.Key, string.Join(", ", parts), _soldOpen, col: 1);
+            foreach (var l in day)
+            {
+                TreeItem t = _sold.CreateItem(d);
+                t.SetText(0, l.Time.ToString("HH:mm"));
+                t.SetCustomColor(0, Kit.Dim);
+                t.SetText(1, l.What);
+                t.SetText(2, l.Qty.ToString("N0"));
+                t.SetText(3, l.Gp > 0 ? "+" + Num(l.Gp) : l.Gp < 0 ? "-" + Num(-l.Gp) : "");
+                t.SetCustomColor(3, l.Gp >= 0 ? Kit.Gold : Kit.Bad);
+                t.SetText(4, l.Paid);
+                t.SetCustomColor(4, Kit.Dim);
+            }
         }
-        if (_k.Book.Sold.Count == 0 && _k.Book.Bought.Count == 0)
+        if (lines.Count == 0)
         {
             TreeItem t = _sold.CreateItem(root);
-            t.SetText(1, "Nothing sold or bought through Hold yet.");
+            t.SetText(1, _k.Book.Sold.Count == 0 && _k.Book.Bought.Count == 0 ? "Nothing sold or bought through Hold yet." : "Nothing of that kind yet.");
             t.SetCustomColor(1, Kit.Dim);
         }
     }
@@ -456,7 +520,8 @@ sealed class HoldWindow
         _offers = _k.Shop.Offers(game);
         if (_offers.Count == 0) { _shopSummary.Text = "The shop is not loaded yet."; return; }
         int ready = _offers.Count(o => o.State == State.Ready);
-        _shopSummary.Text = $"{ready} purchases you can buy now, {_offers.Count(o => o.State == State.Locked)} still locked. {_k.Book.Buy.Count} shop rules.";
+        int rules = _k.Book.Buy.Count;
+        _shopSummary.Text = $"{ready} purchase{(ready == 1 ? "" : "s")} you can buy now, {_offers.Count(o => o.State == State.Locked)} still locked. {rules} shop {(rules == 1 ? "rule" : "rules")}.";
 
         // Category list, keeping the current pick; rebuilt only when the categories change (an open list stays open).
         var cats = _offers.Select(o => o.Category).Distinct().ToList();
@@ -539,6 +604,7 @@ sealed class HoldWindow
             return;
         }
         _shownIds = ids;
+        if (_offer == null || !ids.Contains(_offer)) _offer = shown.FirstOrDefault()?.P.Id;   // the top row starts picked
         _shop.Clear();
         TreeItem root = _shop.CreateItem();
         foreach (Offer o in shown)
@@ -553,8 +619,8 @@ sealed class HoldWindow
             t.SetText(0, _shopShow.Selected == 0 ? "Nothing you can buy right now." : "Nothing matches.");
             t.SetCustomColor(0, Kit.Dim);
         }
-        // Keep the pick only while it is in the table, so the buttons never act on a row you cannot see.
-        SelectOffer(shown.Any(o => o.P.Id == _offer) ? _offer : null);
+        // The pick is always a row in the table, so the buttons never act on a row you cannot see.
+        SelectOffer(_offer);
     }
 
     void SetShopRow(TreeItem t, Offer o, List<string> order)
@@ -564,8 +630,8 @@ sealed class HoldWindow
         t.SetTooltipText(0, o.Name);
         // Some purchases have no icon of their own; the item they give always does.
         t.SetIcon(0, Kit.Icon(o.Gives?.Icon ?? o.P.Icon, 18));
-        t.SetText(1, o.Section.Length > 0 ? $"{o.Category}: {o.Section}" : o.Category);
-        t.SetTooltipText(1, t.GetText(1));
+        t.SetText(1, o.Category);
+        t.SetTooltipText(1, o.Section.Length > 0 ? $"{o.Category}: {o.Section}" : o.Category);
         t.SetCustomColor(1, Kit.Dim);
         t.SetText(2, o.State == State.Owned ? "" : o.Cost);
         t.SetText(3, o.Note);
@@ -664,7 +730,7 @@ sealed class HoldWindow
             n++;
         }
         _k.Commit();
-        Say(_buyMsg, $"Added 'buy as soon as I can' to {n} upgrades.");
+        Say(_buyMsg, n == 0 ? "Every upgrade shown already has a rule or is owned." : $"Added 'buy as soon as I can' to {n} upgrade{(n == 1 ? "" : "s")}.");
     }
 
     void Move(int by)
@@ -739,26 +805,28 @@ sealed class HoldWindow
         _cleanTicked.IntersectWith(_cleanRows.Select(r => r.Bank.Item.Id));
         _cleanSummary.Text = _cleanRows.Count == 0
             ? "Nothing to clean up: no spare or outgrown gear, and nothing unused."
-            : $"{_cleanRows.Count} items you could sell for {Num(_cleanRows.Sum(r => r.Worth))} GP. Hover a group's name for what it means; locked stacks are never listed.";
-        string last = "";
+            : $"{_cleanRows.Count} items you could sell for {Num(_cleanRows.Sum(r => r.Worth))} GP. Click a group to fold it, hover its name for what it means; locked stacks are never listed.";
+        TreeItem head = root;
         foreach (CleanRow r in _cleanRows)
         {
-            if (r.Group != last)
+            if (head == root || head.GetMetadata(0).AsString() != "group:" + r.Group)
             {
-                last = r.Group;
-                TreeItem head = _clean.CreateItem(root);
-                head.SetText(0, r.Group switch { "spare" => "Spare gear", "outgrown" => "Outgrown gear", _ => "Unused items" });
+                var members = _cleanRows.Where(x => x.Group == r.Group).ToList();
+                head = _clean.CreateItem(root);
+                head.SetMetadata(0, "group:" + r.Group);
+                head.SetText(0, (r.Group switch { "spare" => "Spare gear", "outgrown" => "Outgrown gear", _ => "Unused items" })
+                    + $"  ({members.Count}, {Num(members.Sum(x => x.Worth))} GP)");
                 head.SetCustomColor(0, Kit.Parchment);
+                head.Collapsed = _cleanOpen.TryGetValue("group:" + r.Group, out bool open) && !open;
                 head.SetTooltipText(0, r.Group switch
                 {
                     "spare" => "More copies than you can wear at once (one, or two rings). Keeps what you can wear.",
                     "outgrown" => "Another piece you own, in the bank or worn, is as good or better on every stat. Gear with bonuses or in a set is never listed.",
                     _ => "No recipe, shop, upgrade, quest or task uses it, and it does nothing by itself.",
                 });
-                head.SetSelectable(0, false);
                 for (int c = 1; c < 5; c++) head.SetSelectable(c, false);
             }
-            TreeItem t = _clean.CreateItem(root);
+            TreeItem t = _clean.CreateItem(head);
             t.SetCellMode(0, TreeItem.TreeCellMode.Check);
             t.SetEditable(0, true);
             t.SetChecked(0, _cleanTicked.Contains(r.Bank.Item.Id));

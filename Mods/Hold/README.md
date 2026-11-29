@@ -5,7 +5,7 @@ What your bank is worth, what to keep, and what to buy. Built on Astrolabe Loade
 ## Bank
 
 - Slots used and what the whole bank sells for, at your real sell prices (with sale bonuses).
-- One button per bank tab with what that tab is worth; click one to show only that tab.
+- One button per bank tab, named as in the game (renames follow), with what that tab is worth; click one to show only that tab.
 - A searchable table: amount, price each, total worth, tab and rule. Filters for items with or without a rule, and items worth nothing to sell.
 
 ## Rules
@@ -35,7 +35,7 @@ Gear that is also an ingredient or upgrade material, gear with bonuses or in a s
 
 Every purchase the game shows you, with cost and status: owned, ready, can't afford, or locked (with what it needs, in the game's words). Filter by category, ready to buy, never bought, upgrades, items, purchases with a rule, or bought before.
 
-- **Upgrades** (a buy limit, like bank slots, stations, permits): rule **Buy as soon as I can**. **Rule: buy every upgrade listed** gives that rule to every unowned upgrade in the current table.
+- **Upgrades** (a buy limit, like bank slots, stations, permits): rule **Buy as soon as I can**. **Add a buy rule to every upgrade shown** (press twice) gives that rule to every unowned upgrade in the current table.
 - **Items** (no buy limit, give an item, like arena gear, arrows, buckets, charms): rule **Buy once as soon as I can** (offered until you have bought it once), or **Keep ... stocked** with an amount. Hold buys until you have at least that many in the bank, and sell rules never sell below it.
 - Purchases that give no item can only be bought by hand.
 

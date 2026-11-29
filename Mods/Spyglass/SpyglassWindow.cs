@@ -25,6 +25,9 @@ sealed class SpyglassWindow
     readonly SpinBox _amount;
     readonly Button _plan, _wiki, _back;
     readonly Tree _sources, _uses, _unlocks;
+    readonly OptionButton _filter;
+    readonly Control _detail;
+    readonly Label _empty;
     readonly List<string> _history = new();
     string? _item;
     double _retry;
@@ -48,7 +51,11 @@ sealed class SpyglassWindow
         _search.TextChanged += _ => Fill();
         _search.TextSubmitted += _ => { if (_list!.ItemCount > 0) Pick(0); };
         lbox.AddChild(_search);
-        _list = new ItemList { CustomMinimumSize = new Vector2(280, 560), FixedIconSize = new Vector2I(20, 20) };
+        _filter = new OptionButton { CustomMinimumSize = new Vector2(280, 0) };
+        foreach (string f in new[] { "All items", "In my bank", "Not in my bank" }) _filter.AddItem(f);
+        _filter.ItemSelected += _ => Fill();
+        lbox.AddChild(_filter);
+        _list = new ItemList { CustomMinimumSize = new Vector2(280, 520), FixedIconSize = new Vector2I(20, 20) };
         _list.ItemSelected += i => Pick((int)i);
         lbox.AddChild(_list);
         _status = Kit.Label("", null, 12, "Dim");
@@ -73,28 +80,34 @@ sealed class SpyglassWindow
         _amount = Kit.Spin(new SpinBox { MinValue = 1, MaxValue = 10_000_000, Value = 100, Prefix = "get", CustomMinimumSize = new Vector2(140, 0) });
         _plan = Kit.Btn("Plan it in Course", Plan, action: true);
         _wiki = Kit.Btn("Open in the wiki", () => { if (_item != null) OS.ShellOpen($"{WikiSite}#/r/Item:{_item}"); });
-        rbox.AddChild(Kit.Row(_amount, _plan, Kit.Spacer(), _wiki));
+        _empty = Kit.Hint("Search on the left, or pick an item, to see where it comes from, what it's used for and what it unlocks. "
+            + "Then plan it in Course, or open it in the wiki.", 600);
+        rbox.AddChild(_empty);
+        var detail = new VBoxContainer();
+        rbox.AddChild(detail);
+        _detail = detail;
+        detail.AddChild(Kit.Row(_amount, _plan, Kit.Spacer(), _wiki));
 
-        rbox.AddChild(Kit.Label("How to get it", Kit.Parchment, 15, "Heading"));
-        _sources = Table(new[] { "From", "How", "Amount", "Chance" }, new[] { 300, 220, 110, 90 }, 200);
-        rbox.AddChild(_sources);
-        rbox.AddChild(Kit.Label("Used for", Kit.Parchment, 15, "Heading"));
-        _uses = Table(new[] { "Makes or buys", "How", "Needs" }, new[] { 300, 220, 110 }, 170);
-        rbox.AddChild(_uses);
-        rbox.AddChild(Kit.Label("Needed to unlock or do", Kit.Parchment, 15, "Heading"));
-        _unlocks = Table(new[] { "What", "Where" }, new[] { 360, 260 }, 90);
-        rbox.AddChild(_unlocks);
+        detail.AddChild(Kit.Label("How to get it", Kit.Parchment, 15, "Heading"));
+        _sources = Table(new[] { "From", "How", "Amount", "Chance" }, new[] { 280, 170, 80, 80 }, 200);
+        detail.AddChild(_sources);
+        detail.AddChild(Kit.Label("Used for", Kit.Parchment, 15, "Heading"));
+        _uses = Table(new[] { "Makes or buys", "How", "Needs" }, new[] { 300, 170, 80 }, 170);
+        detail.AddChild(_uses);
+        detail.AddChild(Kit.Label("Needed to unlock or do", Kit.Parchment, 15, "Heading"));
+        _unlocks = Table(new[] { "What", "Where" }, new[] { 330, 250 }, 90);
+        detail.AddChild(_unlocks);
         var hint = Kit.Label("Double-click a line to look that item up, or to open it in the wiki when it is not an item.", null, 12, "Dim");
-        rbox.AddChild(hint);
+        detail.AddChild(hint);
         cols.AddChild(right);
 
         foreach (Tree t in new[] { _sources, _uses, _unlocks }) t.ItemActivated += () => Follow(t);
         _win.Opened += () => { Fill(); Show(_item); _search.GrabFocus(); };
 
         _win.SetTour(
-            new TourStep("Find an item", "Type part of a name. Enter picks the first match.", () => _search),
+            new TourStep("Find an item", "Type part of a name; Enter picks the first match. The list below can show only what's in your bank, or what isn't.", () => _search),
             new TourStep("Results", "Click an item to look it up.", () => _list),
-            new TourStep("How to get it", "Every way to get the item: which action makes it, which monster or chest drops it, and the chance.", () => _sources),
+            new TourStep("How to get it", "Every way to get the item: what a recipe takes, which monster or chest drops it, and the chance. Double-click an ingredient to look it up.", () => _sources),
             new TourStep("Used for", "What the item makes or buys, and what it is needed to unlock. Double-click a line to jump to that item; [b]Back[/b] returns.", () => _uses),
             new TourStep("Plan it", "Sends the item to Course's planner, which works out every step to get this many.", () => _plan),
             new TourStep("The wiki", "Opens the item's page on the Astrolabe wiki.", () => _wiki));
@@ -130,6 +143,19 @@ sealed class SpyglassWindow
         catch { return null; }
     }
 
+    /// <summary>Local ids of everything in the bank now.</summary>
+    static HashSet<string> BankIds(Game? game)
+    {
+        var ids = new HashSet<string>();
+        if (game == null) return ids;
+        ActionComponent? any = game.ActionManager.ActiveActions.FirstOrDefault()
+            ?? game.Entities.GetAllObjects().SelectMany(e => e.Components.Values).OfType<ActionComponent>().FirstOrDefault();
+        if (any == null) return ids;
+        foreach (var st in any.Inventory.Stacks)
+            if (!st.IsPlaceholder) ids.Add(st.Item.Id.Contains(':') ? st.Item.Id[(st.Item.Id.LastIndexOf(':') + 1)..] : st.Item.Id);
+        return ids;
+    }
+
     static long Bank(Game? game, Item? item)
     {
         if (game == null || item == null) return 0;
@@ -155,7 +181,9 @@ sealed class SpyglassWindow
         if (d == null) { _status.Text = $"Item data: {Lookup.State}."; return; }
         Game? game = KitGame.Current;
         string q = _search.Text.Trim();
+        HashSet<string>? inBank = _filter.Selected == 0 ? null : BankIds(game);
         var hits = d.Items.Where(kv => q.Length == 0 || kv.Value.Name.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .Where(kv => inBank == null || inBank.Contains(kv.Key) == (_filter.Selected == 1))
             .OrderBy(kv => q.Length > 0 && !kv.Value.Name.StartsWith(q, StringComparison.OrdinalIgnoreCase)).ThenBy(kv => kv.Value.Name).Take(300).ToList();
         foreach (var (id, e) in hits)
         {
@@ -207,6 +235,8 @@ sealed class SpyglassWindow
         _plan.Disabled = !on || !Messages.HasListener("course.plan");
         _plan.TooltipText = Messages.HasListener("course.plan") ? "Open Course's planner with this item" : "Install Astrolabe Course to plan items";
         _wiki.Disabled = !on;
+        _detail.Visible = on;
+        _empty.Visible = !on;
         if (!on) { _title.Text = "Pick an item"; _facts.Text = ""; _icon.Texture = null; return; }
 
         Entry e = d!.Items[id!];
@@ -218,7 +248,11 @@ sealed class SpyglassWindow
         string price = it?.SellsFor != null && it.SellsFor.Quantity > 0 ? $"sells for {it.SellsFor.Quantity:N0} GP" : "cannot be sold";
         _facts.Text = $"In the bank: {have:N0}, {price}.";
 
-        Fill(_sources, e.Sources, r => new[] { r.Name, Lookup.Kind(r), Amount(r.Min, r.Max), Chance(r.Chance) });
+        // A recipe line names what it takes ("1 Adamant Bar"), not the item again; double-click opens the first ingredient.
+        Fill(_sources, e.Sources, r => d!.Ingredients.TryGetValue($"{r.Type}:{r.Id}", out var ins) && Lookup.Kind(r).StartsWith("Made with")
+            ? new[] { string.Join(", ", ins.Select(x => $"{x.Qty:N0} {x.Name}")), Lookup.Kind(r), Amount(r.Min, r.Max), Chance(r.Chance) }
+            : new[] { r.Name, Lookup.Kind(r), Amount(r.Min, r.Max), Chance(r.Chance) },
+            r => d!.Ingredients.TryGetValue($"{r.Type}:{r.Id}", out var ins) && Lookup.Kind(r).StartsWith("Made with") && ins.Count > 0 ? ins[0].Item : null);
         Fill(_uses, e.Uses, r => new[] { r.Name, Lookup.Kind(r), r.Min == null ? "" : $"{r.Min:N0}" });
         Fill(_unlocks, e.Unlocks, r => new[] { r.Name, Lookup.Kind(r) });
         if (e.Sources.Count == 0) Note(_sources, "Nothing in the game gives this item.");
@@ -226,7 +260,7 @@ sealed class SpyglassWindow
         if (e.Unlocks.Count == 0) Note(_unlocks, "Not needed to unlock anything.");
     }
 
-    void Fill(Tree t, List<Ref> rows, Func<Ref, string[]> cells)
+    void Fill(Tree t, List<Ref> rows, Func<Ref, string[]> cells, Func<Ref, string?>? itemOf = null)
     {
         TreeItem root = t.CreateItem();
         Game? game = KitGame.Current;
@@ -234,11 +268,14 @@ sealed class SpyglassWindow
         foreach (Ref r in rows)
         {
             TreeItem row = t.CreateItem(root);
-            row.SetMetadata(0, $"{r.Type}:{r.Id}");
+            string? item = itemOf?.Invoke(r);
+            string id = item ?? r.Id;
+            row.SetMetadata(0, item != null ? $"Item:{item}" : $"{r.Type}:{r.Id}");
             string[] c = cells(r);
             for (int i = 0; i < c.Length; i++) row.SetText(i, c[i]);
-            if (GameItem(game, r.Id)?.Icon is Texture2D icon) row.SetIcon(0, Kit.Icon(icon, 18));
-            if (d != null && d.Items.ContainsKey(r.Id)) row.SetCustomColor(0, Kit.Link);
+            row.SetTooltipText(0, item != null ? $"{r.Name}: takes {c[0]}" : c[0]);
+            if (GameItem(game, id)?.Icon is Texture2D icon) row.SetIcon(0, Kit.Icon(icon, 18));
+            if (d != null && d.Items.ContainsKey(id)) row.SetCustomColor(0, Kit.Link);
             for (int i = 1; i < c.Length; i++) row.SetCustomColor(i, Kit.Dim);
         }
     }

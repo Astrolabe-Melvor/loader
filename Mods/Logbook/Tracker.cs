@@ -88,7 +88,7 @@ public sealed class Options
     public float PanelX { get; set; } = -1;
     public float PanelY { get; set; } = -1;
     public bool PanelMin { get; set; }
-    public bool RareOnly { get; set; }
+    public bool RareOnly { get; set; } = true;   // a new session lists every item as "first", so rare only reads better
 }
 
 /// <summary>

@@ -110,6 +110,21 @@ public sealed class Keeper
         return rows;
     }
 
+    /// <summary>The bank's tab names as the player set them (an unnamed tab is "Tab 3").</summary>
+    public List<string> TabNames(Game game)
+    {
+        var names = new List<string>();
+        BankEntity? bank = Bank(game);
+        if (bank == null) return names;
+        try
+        {
+            var tabs = bank.Inventory.InventoryTabs;
+            for (int i = 0; i < tabs.Count; i++) names.Add(string.IsNullOrWhiteSpace(tabs[i].Label) ? $"Tab {i + 1}" : tabs[i].Label.Trim());
+        }
+        catch { }
+        return names;
+    }
+
     public (int Used, int Max) Slots(Game game)
     {
         BankEntity? bank = Bank(game);

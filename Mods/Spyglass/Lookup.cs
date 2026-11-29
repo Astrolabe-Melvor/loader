@@ -23,6 +23,8 @@ public sealed class Lookup
     public const string WikiUrl = "https://astrolabe-melvor.github.io/spyglass.json";
 
     public Dictionary<string, Entry> Items { get; } = new();
+    /// <summary>What each recipe takes ("SmithingRecipe:X" to its items and amounts), worked out from every item's uses.</summary>
+    public Dictionary<string, List<(string Item, string Name, double Qty)>> Ingredients { get; } = new();
     public string GameVersion { get; private set; } = "";
 
     static Lookup? s_data;
@@ -82,6 +84,13 @@ public sealed class Lookup
                 JsonElement o = item.Value;
                 d.Items[item.Name] = new Entry(o.GetProperty("n").GetString() ?? item.Name, Rows(o, "s"), Rows(o, "u"), Rows(o, "r"));
             }
+            foreach (var (id, e) in d.Items)
+                foreach (Ref u in e.Uses)
+                {
+                    string key = $"{u.Type}:{u.Id}";
+                    if (!d.Ingredients.TryGetValue(key, out var list)) d.Ingredients[key] = list = new();
+                    list.Add((id, e.Name, u.Min ?? 1));
+                }
             return d;
         }
         catch (Exception e) { log("Item data unreadable: " + e.Message); return null; }

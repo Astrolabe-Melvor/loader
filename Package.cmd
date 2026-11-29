@@ -1,7 +1,7 @@
 @echo off
 setlocal enabledelayedexpansion
-rem Builds ready-to-share zips into dist\: the loader and one zip per mod. Each zip extracts straight into the game
-rem folder. "Package.cmd release" also uploads them to a GitHub Release (needs the gh CLI, logged in).
+rem Builds ready-to-share zips into dist\: the loader (Windows and Linux), one zip per mod, and everything in one zip for
+rem each. Each zip extracts straight into the game folder. Mod zips are the same on both. "Package.cmd release" also uploads them to a GitHub Release (needs the gh CLI, logged in).
 cd /d "%~dp0"
 set "GAME=%MI2_GAME_DIR%"
 if "%GAME%"=="" set "GAME=F:\SteamLibrary\steamapps\common\Melvor Idle 2"
@@ -13,8 +13,11 @@ set "DIST=%~dp0dist"
 set "STAGE=%DIST%\stage"
 rem Old zips would be uploaded with the new ones; start clean.
 if exist "%DIST%\*.zip" del /q "%DIST%\*.zip"
+set "STAGEX=%DIST%\stage-linux"
 if exist "%STAGE%" rmdir /s /q "%STAGE%"
+if exist "%STAGEX%" rmdir /s /q "%STAGEX%"
 mkdir "%STAGE%"
+mkdir "%STAGEX%"
 
 rem ---- the loader ----
 for /f %%V in ('powershell -NoProfile -Command "([xml](Get-Content '%~dp0Loader\Loader.csproj')).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1"') do set "LVER=%%V"
@@ -32,6 +35,17 @@ if exist "%L%\data_MelvorModLoader_windows_x86_64\createdump.exe" del /q "%L%\da
 mkdir "%L%\mods"
 copy /y "%~dp0Release-README-Loader.txt" "%L%\Astrolabe Loader README.txt" >nul
 call :zip "%L%" "%DIST%\AstrolabeLoader-%LVER%.zip"
+
+rem ---- the loader for the Linux game (Godot names the platform "linuxbsd"); under Proton the Windows zip is the one ----
+set "LX=%STAGEX%\loader"
+echo Building Astrolabe Loader %LVER% for Linux...
+dotnet publish "%~dp0Loader\Loader.csproj" -c Release -r linux-x64 --self-contained -o "%LX%\data_MelvorModLoader_linuxbsd_x86_64" "-p:GameDir=%GAME%" -nologo -v:quiet
+if errorlevel 1 ( echo Linux loader build failed. & pause & exit /b 1 )
+if exist "%LX%\data_MelvorModLoader_linuxbsd_x86_64\createdump" del /q "%LX%\data_MelvorModLoader_linuxbsd_x86_64\createdump"
+copy /y "%L%\override.cfg" "%LX%\override.cfg" >nul
+mkdir "%LX%\mods"
+copy /y "%~dp0Release-README-Loader.txt" "%LX%\Astrolabe Loader README.txt" >nul
+call :zip "%LX%" "%DIST%\AstrolabeLoader-Linux-%LVER%.zip"
 
 rem ---- each mod, built against the loader just staged ----
 for /d %%M in ("%~dp0Mods\*") do (
@@ -53,6 +67,11 @@ set "ALL=%STAGE%\all"
 mkdir "%ALL%"
 for /d %%S in ("%STAGE%\*") do if /i not "%%~nxS"=="all" xcopy /e /i /y /q "%%S" "%ALL%" >nul
 call :zip "%ALL%" "%DIST%\AstrolabeAll-%LVER%.zip"
+rem The same for Linux: the Linux loader plus every mod.
+set "ALLX=%STAGEX%\all"
+xcopy /e /i /y /q "%LX%" "%ALLX%" >nul
+for /d %%S in ("%STAGE%\*") do if /i not "%%~nxS"=="all" if /i not "%%~nxS"=="loader" xcopy /e /i /y /q "%%S" "%ALLX%" >nul
+call :zip "%ALLX%" "%DIST%\AstrolabeAll-Linux-%LVER%.zip"
 
 echo.
 echo Zips in %DIST%:
@@ -69,6 +88,6 @@ pause
 exit /b 0
 
 :zip
-if exist "%~2" del "%~2"
-powershell -NoProfile -Command "Compress-Archive -Path '%~1\*' -DestinationPath '%~2'"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0Zip.ps1" "%~1" "%~2"
+if errorlevel 1 ( echo Could not zip %~2. & pause & exit /b 1 )
 exit /b 0

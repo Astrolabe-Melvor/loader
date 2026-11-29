@@ -10,11 +10,13 @@ Tested on game version 0.11.7 (Steam, Windows).
 
 1. Close the game.
 2. Open the game folder: Steam > right-click Melvor Idle 2 > Manage > Browse local files.
-3. Extract `AstrolabeAll-<version>.zip` there, so `override.cfg` sits next to `Melvor2.exe`. (Or the Loader zip plus only the mods you want.)
+3. Extract `AstrolabeAll-<version>.zip` there, so `override.cfg` sits next to the game's program (`Melvor2.exe` on Windows). (Or the Loader zip plus only the mods you want.)
 4. Start the game. A green Astrolabe tag shows top left, **F1** opens the Mods menu, and every mod window has Help and a Tour.
 
 To update, close the game and extract the new zips over the old ones; your settings are kept. The Mods menu says when there is an update.
-To remove, delete `override.cfg` and the folder `data_MelvorModLoader_windows_x86_64`. The `mods` folder can stay.
+To remove, delete `override.cfg` and the folder `data_MelvorModLoader_windows_x86_64` (`..._linuxbsd_x86_64` on Linux). The `mods` folder can stay.
+
+**Linux and Steam Deck:** the native game takes `AstrolabeAll-Linux-<version>.zip` (or `AstrolabeLoader-Linux-<version>.zip` plus the mods). If Steam runs the game through Proton, use the Windows zips. Mod zips are the same everywhere. On the Deck, install from Desktop Mode; the mods then work in Game Mode too.
 
 **Already using Melvor Mod Loader?** Keep it: extract only the mod zips you want (not the Loader zip). Astrolabe's mods run on it too; Astrolabe Loader adds the update check, Report a bug and mod health to the Mods menu.
 
@@ -53,11 +55,11 @@ Start the game. A green tag in the top-left confirms the loader, and **F1** open
 
 ## Releases
 
-`Package.cmd` builds ready-to-share zips into `dist\`: `AstrolabeLoader-<version>.zip`, one `Astrolabe<Mod>-<version>.zip` per mod, and `AstrolabeAll-<version>.zip` with everything. Each extracts straight into the game folder. `Package.cmd release` also uploads them to a GitHub Release of this repo (needs the [gh CLI](https://cli.github.com), logged in), with `RELEASE-NOTES.md` as the release text. The build needs the game installed, because mods compile against its DLLs. The update check reads the asset names, so keep the `Astrolabe<Mod>-<version>.zip` pattern.
+`Package.cmd` builds ready-to-share zips into `dist\`: `AstrolabeLoader-<version>.zip` and `AstrolabeLoader-Linux-<version>.zip`, one `Astrolabe<Mod>-<version>.zip` per mod, and `AstrolabeAll-<version>.zip` and `AstrolabeAll-Linux-<version>.zip` with everything. The Linux loader is the same code published for `linux-x64`; `Zip.ps1` writes the zips with `/` paths so they extract cleanly on Linux. Each extracts straight into the game folder. `Package.cmd release` also uploads them to a GitHub Release of this repo (needs the [gh CLI](https://cli.github.com), logged in), with `RELEASE-NOTES.md` as the release text. The build needs the game installed, because mods compile against its DLLs. The update check reads the asset names, so keep the `Astrolabe<Mod>-<version>.zip` pattern (it skips the `-Linux-` names).
 
 ## How it works
 
-Godot reads `override.cfg` before the project settings. Ours sets `dotnet/project/assembly_name` to `MelvorModLoader`, so the engine starts .NET from `data_MelvorModLoader_windows_x86_64` and calls our entry point instead of the game's. The loader boots the game exactly as Godot's own entry point would, then loads every DLL in `mods\` and `mods\<Mod>\` that has a public `IMod` class.
+Godot reads `override.cfg` before the project settings. Ours sets `dotnet/project/assembly_name` to `MelvorModLoader`, so the engine starts .NET from `data_MelvorModLoader_windows_x86_64` (`data_MelvorModLoader_linuxbsd_x86_64` on Linux) and calls our entry point instead of the game's. The loader boots the game exactly as Godot's own entry point would, then loads every DLL in `mods\` and `mods\<Mod>\` that has a public `IMod` class.
 
 No game files are changed or shipped.
 

@@ -93,6 +93,7 @@ sealed partial class QueueWindow
     {
         _queue = queue;
         _win = new KitWindow("Course", "queue your actions: this, then that, then that", new Vector2(940, 0));
+        _win.SetPage("tab0");   // each tab has its own size
         _win.SetHelp(Help.Text);
 
         // ---- header ----
@@ -507,6 +508,7 @@ sealed partial class QueueWindow
             _tabs[i].SetPressedNoSignal(i == which);
         }
         _foldTabs.Visible = which >= 0;
+        _win.SetPage(which < 0 ? "list" : which == 4 ? $"tab4.{_optPage}" : $"tab{which}");
         if (which == 1) { if (_planItem.SelectedId == null) FillPlanItems(); else MakePlan(); }
         if (which == 2) RefreshSaved();
         if (which == 3) RefreshHistory(force: true);
@@ -1409,6 +1411,7 @@ sealed partial class QueueWindow
     void ShowOptPage(int at)
     {
         _optPage = at;
+        if (_panels[4].Visible) _win.SetPage($"tab4.{at}");
         for (int i = 0; i < _optPages.Length; i++)
         {
             _optPages[i].Visible = i == at;

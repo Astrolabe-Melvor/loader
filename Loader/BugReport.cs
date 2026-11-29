@@ -70,6 +70,16 @@ static class BugReport
 
     static string Mod => s_mod.Selected <= 0 ? "Loader" : s_mod.GetItemText(s_mod.Selected);
 
+    // Proton passes its own variables through to the game; Steam sets SteamDeck=1 on the Deck.
+    static string Where()
+    {
+        static bool Has(string v) => !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable(v));
+        string s = "";
+        if (System.OperatingSystem.IsWindows() && (Has("STEAM_COMPAT_DATA_PATH") || Has("WINEPREFIX"))) s += " (Proton)";
+        if (System.Environment.GetEnvironmentVariable("SteamDeck") == "1") s += " (Steam Deck)";
+        return s;
+    }
+
     static string Build(bool withLog)
     {
         var b = new StringBuilder();
@@ -79,7 +89,7 @@ static class BugReport
         b.AppendLine($"- Mod: {Mod}");
         b.AppendLine($"- {Loader.Name} {Loader.Version}");
         b.AppendLine($"- Game {GameWatch.Version}{(GameWatch.UpdatedFrom.Length > 0 ? $" (updated from {GameWatch.UpdatedFrom} this session)" : "")}");
-        b.AppendLine($"- {OS.GetName()} {OS.GetVersion()}, .NET {System.Environment.Version}");
+        b.AppendLine($"- {OS.GetName()} {OS.GetVersion()}{Where()}, .NET {System.Environment.Version}");
         b.AppendLine().AppendLine("### Mods");
         foreach (ModInfo m in Loader.Mods.OrderBy(m => m.Name))
         {
@@ -104,13 +114,22 @@ static class BugReport
         return b.ToString();
     }
 
-    // C:\Users\Ian\... -> %USERPROFILE%\...
+    // C:\Users\Ian\... -> %USERPROFILE%\...; on Linux /home/ian/... -> ~/... (Proton logs show it as Z:\home\ian\...).
     static string Private(string line)
     {
         string home = System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
-        if (home.Length > 3) line = line.Replace(home, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+        bool windows = System.OperatingSystem.IsWindows();
+        if (home.Length > 3)
+        {
+            line = line.Replace(home, windows ? "%USERPROFILE%" : "~", windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+            if (!windows) line = line.Replace("Z:" + home.Replace('/', '\\'), "~", StringComparison.OrdinalIgnoreCase);
+        }
         string user = System.Environment.UserName;
-        if (user.Length > 2) line = line.Replace("\\" + user + "\\", "\\%USERNAME%\\", StringComparison.OrdinalIgnoreCase);
+        if (user.Length > 2)
+        {
+            line = line.Replace("\\" + user + "\\", "\\%USERNAME%\\", StringComparison.OrdinalIgnoreCase);
+            line = line.Replace("/" + user + "/", "/%USERNAME%/", StringComparison.OrdinalIgnoreCase);
+        }
         return line;
     }
 

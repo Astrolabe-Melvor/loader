@@ -132,7 +132,8 @@ sealed class QueueHud
         _fold.Text = st.HudMin ? "+" : "–";
         _fold.TooltipText = st.HudMin ? "Show the steps" : "Fold to one line";
         _fold.Visible = showSteps;
-        foreach (Node n in _lines.GetChildren()) n.QueueFree();
+        // Take the old lines out now: QueueFree alone leaves them in place until the end of the frame, so the panel kept their size.
+        foreach (Node n in _lines.GetChildren()) { _lines.RemoveChild(n); n.QueueFree(); }
         if (showSteps && !st.HudMin)
             foreach (Step s in _queue.CurrentSteps())
             {

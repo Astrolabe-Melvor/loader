@@ -234,7 +234,16 @@ static class Kit
         t.SetConstant("v_separation", "ItemList", 4);
         t.SetConstant("icon_margin", "ItemList", 6);
 
+        // Check boxes: just the box and its text. Without these they take the Button look and a ticked one becomes a
+        // wide green bar.
+        foreach (string state in new[] { "normal", "hover", "pressed", "hover_pressed", "disabled", "focus" })
+            t.SetStylebox(state, "CheckBox", new StyleBoxEmpty { ContentMarginLeft = 2, ContentMarginRight = 6, ContentMarginTop = 2, ContentMarginBottom = 2 });
         t.SetColor("font_color", "CheckBox", Text);
+        t.SetColor("font_hover_color", "CheckBox", Colors.White);
+        t.SetColor("font_pressed_color", "CheckBox", Text);
+        t.SetColor("font_hover_pressed_color", "CheckBox", Colors.White);
+        t.SetColor("font_focus_color", "CheckBox", Text);
+        t.SetColor("font_disabled_color", "CheckBox", new Color(Dim, 0.6f));
         t.SetColor("font_color", "CheckButton", Text);
         return t;
     }
@@ -342,5 +351,124 @@ static class Kit
     public static Control Spacer()
     {
         return new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
+    }
+
+    /// <summary>A check box as wide as its text. <paramref name="changed"/> runs when the user ticks or unticks it.</summary>
+    public static CheckBox Check(string text, bool on = false, Action<bool>? changed = null, string tip = "")
+    {
+        var c = new CheckBox { Text = text, ButtonPressed = on, SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin, FocusMode = Control.FocusModeEnum.None, TooltipText = tip };
+        if (changed != null) c.Toggled += on2 => changed(on2);
+        return c;
+    }
+
+    /// <summary>A dim line of detail that wraps, for under a setting.</summary>
+    public static Label Hint(string text, int width = 560)
+    {
+        var l = Label(text, null, 12, "Dim");
+        l.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        l.CustomMinimumSize = new Vector2(width, 0);
+        return l;
+    }
+
+    /// <summary>A control with a dim line of detail under it, lined up with a check box's text.</summary>
+    public static Control WithHint(Control c, string hint, int width = 560)
+    {
+        if (hint.Length == 0) return c;
+        var box = new VBoxContainer();
+        box.AddThemeConstantOverride("separation", 0);
+        box.AddChild(c);
+        box.AddChild(Indent(Hint(hint, width), c is CheckBox ? 28 : 0));
+        return box;
+    }
+
+    public static Control Indent(Control c, int px)
+    {
+        if (px <= 0) return c;
+        var m = new MarginContainer();
+        m.AddThemeConstantOverride("margin_left", px);
+        m.AddChild(c);
+        return m;
+    }
+
+    /// <summary>A button that asks first: the first press shows <paramref name="ask"/>, a second within 4 seconds does it.</summary>
+    public static Button Ask(string text, string ask, Action act, bool action = false)
+    {
+        var b = new Button { Text = text, ThemeTypeVariation = action ? "ActionButton" : "", FocusMode = Control.FocusModeEnum.None };
+        int armed = 0;
+        string label = text;
+        b.Pressed += () =>
+        {
+            if (b.Text != ask)
+            {
+                int me = ++armed;
+                label = b.Text;
+                b.Text = ask;
+                b.GetTree().CreateTimer(4).Timeout += () => { if (armed == me && GodotObject.IsInstanceValid(b) && b.Text == ask) b.Text = label; };
+                return;
+            }
+            armed++;
+            b.Text = label;
+            act();
+        };
+        return b;
+    }
+
+    // ---- days in a table ----
+
+    /// <summary>"Today", "Yesterday", or "Wednesday, Nov 25".</summary>
+    public static string DayName(DateTime day) =>
+        day.Date == DateTime.Today ? "Today" : day.Date == DateTime.Today.AddDays(-1) ? "Yesterday" : day.ToString("dddd, MMM d");
+
+    const string DayKey = "day:";
+
+    /// <summary>
+    /// A day's line in a table, with its rows to go under it. It folds: today and yesterday start open, older days
+    /// folded, and a day you open or fold stays that way (kept in <paramref name="open"/>). Call <see cref="FoldDays"/>
+    /// once on the table first.
+    /// </summary>
+    public static TreeItem Day(Tree t, TreeItem root, DateTime day, string summary, Dictionary<string, bool> open, int col = 0, Color? color = null)
+    {
+        string key = DayKey + day.ToString("yyyy-MM-dd");
+        TreeItem d = t.CreateItem(root);
+        d.SetMetadata(0, key);
+        d.SetText(col, summary.Length > 0 ? $"{DayName(day)}  ({summary})" : DayName(day));
+        d.SetCustomColor(col, color ?? Parchment);
+        for (int c = 0; c < t.Columns; c++) d.SetSelectable(c, c == col);
+        d.Collapsed = !(open.TryGetValue(key, out bool o) ? o : day.Date >= DateTime.Today.AddDays(-1));
+        return d;
+    }
+
+    /// <summary>True for a line made by <see cref="Day"/> (its metadata is the day's key).</summary>
+    public static bool IsDay(TreeItem? it) =>
+        it != null && it.GetMetadata(0).VariantType == Variant.Type.String && it.GetMetadata(0).AsString().StartsWith(DayKey);
+
+    /// <summary>Clicking a day's line folds or opens it, and the table remembers which days you changed.</summary>
+    public static void FoldDays(Tree t, Dictionary<string, bool> open)
+    {
+        t.ItemSelected += () =>
+        {
+            TreeItem? it = t.GetSelected();
+            if (!IsDay(it)) return;
+            it!.Collapsed = !it.Collapsed;
+            Callable.From(() => { if (GodotObject.IsInstanceValid(t)) t.DeselectAll(); }).CallDeferred();
+        };
+        t.ItemCollapsed += it => { if (IsDay(it)) open[it.GetMetadata(0).AsString()] = !it.Collapsed; };
+    }
+
+    /// <summary>Opens or folds every day in the table.</summary>
+    public static void FoldAll(Tree t, bool fold)
+    {
+        if (t.GetRoot() is not TreeItem root) return;
+        foreach (TreeItem d in root.GetChildren()) if (IsDay(d)) d.Collapsed = fold;
+    }
+
+    /// <summary>A table's height to fit its rows (open ones only), between <paramref name="min"/> and <paramref name="max"/>.</summary>
+    public static void FitRows(Tree t, int min, int max, int rowHeight = 30)
+    {
+        int rows = 0;
+        void Count(TreeItem it) { foreach (TreeItem c in it.GetChildren()) { rows++; if (!c.Collapsed) Count(c); } }
+        if (t.GetRoot() is TreeItem root) Count(root);
+        int head = t.ColumnTitlesVisible ? 40 : 10;
+        t.CustomMinimumSize = new Vector2(t.CustomMinimumSize.X, Math.Clamp(head + rows * rowHeight, min, max));
     }
 }

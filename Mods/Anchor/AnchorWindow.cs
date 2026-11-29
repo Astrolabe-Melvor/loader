@@ -13,11 +13,11 @@ sealed class AnchorWindow
     readonly Vault _v;
     readonly KitWindow _win;
     readonly OptionButton _who;
-    readonly Label _summary, _msg, _selLabel;
+    readonly Label _summary, _schedule, _msg, _selLabel;
     readonly LineEdit _note;
-    readonly Button _backup, _restore, _copy, _delete, _saveNote;
-    readonly LineEdit _editNote;
+    readonly Button _backup, _restore, _copy, _delete;
     readonly Tree _table;
+    readonly Dictionary<string, bool> _open = new();
     List<Character> _chars = new();
     Backup? _sel;
     double _confirmUntil;
@@ -30,10 +30,10 @@ sealed class AnchorWindow
 
         _who = new OptionButton { CustomMinimumSize = new Vector2(260, 0) };
         _who.ItemSelected += _ => { _sel = null; Fill(); };
-        _summary = Kit.Label("", null, 13, "Dim");
-        _summary.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        _summary.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        _win.Body.AddChild(Kit.Row(Kit.Label("Character:", null, 13), _who, _summary));
+        _summary = Kit.Label("", null, 14);
+        _win.Body.AddChild(Kit.Row(Kit.Label("Character", null, 13, "Dim"), _who, _summary));
+        _schedule = Kit.Hint("", 820);
+        _win.Body.AddChild(_schedule);
 
         _note = new LineEdit { PlaceholderText = "Note (optional), e.g. before spending marks", CustomMinimumSize = new Vector2(360, 0) };
         _note.TextSubmitted += _ => BackupNow();
@@ -42,30 +42,38 @@ sealed class AnchorWindow
 
         _table = new Tree
         {
-            Columns = 6, ColumnTitlesVisible = true, HideRoot = true, SelectMode = Tree.SelectModeEnum.Row,
+            Columns = 7, ColumnTitlesVisible = true, HideRoot = true, SelectMode = Tree.SelectModeEnum.Row,
             CustomMinimumSize = new Vector2(0, 320), SizeFlagsVertical = Control.SizeFlags.ExpandFill,
         };
-        string[] cols = { "When", "Why", "Total level", "GP", "Note", "Size" };
-        int[] widths = { 170, 130, 100, 100, 260, 80 };
+        string[] cols = { "When", "Why", "Total level", "GP", "Since last", "Note", "Size" };
+        int[] widths = { 80, 110, 100, 80, 140, 150, 70 };   // fits the window with room for the day arrows
         for (int c = 0; c < cols.Length; c++)
         {
             _table.SetColumnTitle(c, cols[c]);
             _table.SetColumnTitleAlignment(c, HorizontalAlignment.Left);
             _table.SetColumnCustomMinimumWidth(c, widths[c]);
-            _table.SetColumnExpand(c, c == 4);
+            _table.SetColumnExpand(c, c == 5);
         }
-        _table.ItemSelected += () => Select(_table.GetSelected()?.GetMetadata(0).AsString());
+        Kit.FoldDays(_table, _open);
+        _table.ItemSelected += () => { TreeItem? it = _table.GetSelected(); if (it != null && !Kit.IsDay(it)) Select(it.GetMetadata(0).AsString()); };
+        // Notes are edited in the table: click the picked backup's note.
+        _table.ItemEdited += () =>
+        {
+            TreeItem? it = _table.GetEdited();
+            Character? who = Who;
+            if (it == null || who == null || Kit.IsDay(it)) return;
+            Backup? b = _v.Backups(who.Id).FirstOrDefault(x => x.File == it.GetMetadata(0).AsString());
+            if (b != null && b.Note != it.GetText(5).Trim()) { _v.SetNote(who.Id, b, it.GetText(5).Trim()); Say("Note saved.", Kit.Good); }
+        };
         _win.Body.AddChild(_table);
 
-        _selLabel = Kit.Label("Pick a backup.", null, 13, "Dim");
+        _selLabel = Kit.Label("", null, 13);
         _selLabel.CustomMinimumSize = new Vector2(220, 0);
-        _editNote = new LineEdit { PlaceholderText = "note", CustomMinimumSize = new Vector2(220, 0) };
-        _saveNote = Kit.Btn("Save note", SaveNote);
         _restore = Kit.Btn("Restore this backup", Restore, action: true);
         _copy = Kit.Btn("Copy as export string", Copy);
         _copy.TooltipText = "The game's own Import (title screen) accepts this text.";
-        _delete = Kit.Btn("Delete", Delete);
-        _win.Body.AddChild(Kit.Row(_selLabel, _editNote, _saveNote, Kit.Spacer(), _copy, _delete, _restore));
+        _delete = Kit.Ask("Delete", "Press again to delete", Delete);
+        _win.Body.AddChild(Kit.Row(_selLabel, Kit.Label("Click its note to change it.", null, 12, "Dim"), Kit.Spacer(), _copy, _delete, _restore));
 
         _msg = Kit.Label("", null, 13);
         _msg.AutowrapMode = TextServer.AutowrapMode.WordSmart;
@@ -80,10 +88,14 @@ sealed class AnchorWindow
         keep.ValueChanged += x => { o.KeepAuto = (int)x; v.SaveOptions(); };
         var days = Kit.Spin(new SpinBox { MinValue = 0, MaxValue = 365, Value = o.KeepDays, Suffix = "days", CustomMinimumSize = new Vector2(120, 0) });
         days.ValueChanged += x => { o.KeepDays = (int)x; v.SaveOptions(); };
-        _win.Body.AddChild(Kit.Row(
-            Kit.Label("Back up the open character every", null, 13, "Dim"), every,
-            Kit.Label("keep the newest", null, 13, "Dim"), keep, Kit.Label("automatic backups, plus one a day for", null, 13, "Dim"), days,
-            Kit.Spacer(), Kit.Btn("Open backups folder", () => { System.IO.Directory.CreateDirectory(v.Root); OS.ShellOpen(v.Root); })));
+        _win.Body.AddChild(Kit.Label("Automatic backups", Kit.Parchment, 15, "Heading"));
+        Control settings = Kit.Row(
+            Kit.Label("Every", null, 13, "Dim"), every,
+            Kit.Label("Keep the newest", null, 13, "Dim"), keep,
+            Kit.Label("Plus one a day for", null, 13, "Dim"), days,
+            Kit.Spacer(), Kit.Btn("Open backups folder", () => { System.IO.Directory.CreateDirectory(v.Root); OS.ShellOpen(v.Root); }));
+        _win.Body.AddChild(settings);
+        _win.Body.AddChild(Kit.Hint("Made when the game starts and on the timer while the character is open. Backups you make and the ones from before a restore are never removed.", 820));
 
         _win.Opened += Refresh;
         _v.Changed += () => { if (_win.Visible) Refresh(); };
@@ -92,9 +104,9 @@ sealed class AnchorWindow
             new TourStep("What Anchor does", "Anchor keeps copies of your save, so a mistake (a bad sale, a wrong unlock) can be undone. It backs up on a timer and when the game starts."),
             new TourStep("Which character", "Backups are kept per character. The one you're playing is picked.", () => _who),
             new TourStep("Back up now", "Makes a backup right away. Add a note so you know which is which later.", () => _backup),
-            new TourStep("Your backups", "Newest first, with total level and GP so you can tell them apart. Pick one to work on it.", () => _table),
+            new TourStep("Your backups", "Newest first, in days that fold (click a day). Total level, GP and what changed since the backup before help you find the one you want; click the picked backup's note to change it. The newest starts picked.", () => _table),
             new TourStep("Restore", "Puts that backup back. Anchor saves the current state first, so a restore can be undone too. [b]Copy as export string[/b] gives text the game's own Import accepts.", () => _restore),
-            new TourStep("How often", "How often to back up, and how many to keep. One a day is kept for longer as well.", () => (Control?)_win.Body.GetChild(_win.Body.GetChildCount() - 1)));
+            new TourStep("How often", "How often to back up, and how many to keep. One a day is kept for longer as well; those say \"kept for the day\".", () => settings));
     }
 
     public void Toggle() => _win.Toggle();
@@ -143,7 +155,8 @@ sealed class AnchorWindow
         bool inGame = KitGame.Current != null;
         if (who == null)
         {
-            _summary.Text = "No characters yet. Backups start once the game has read its saves.";
+            _summary.Text = "No characters yet.";
+            _schedule.Text = "Backups start once the game has read its saves.";
             _backup.Disabled = true;
             Select(null);
             return;
@@ -151,33 +164,67 @@ sealed class AnchorWindow
         var list = _v.Backups(who.Id);
         _backup.Disabled = !who.InGame;
         _backup.TooltipText = who.InGame ? "" : "This character is not in the game's save list; restore a backup to bring it back.";
-        _summary.Text = (list.Count == 0 ? "No backups yet." : $"{list.Count} backups, newest {Ago(list[0].Time)}.")
-            + $" Automatic: when the game starts, and every {_v.Options.EveryMinutes} min while this character is open."
+        _summary.Text = list.Count == 0 ? "No backups yet." : $"{list.Count} backup{(list.Count == 1 ? "" : "s")}, newest {Ago(list[0].Time)}.";
+        _schedule.Text = $"Automatic: when the game starts, and every {_v.Options.EveryMinutes} min while this character is open."
             + (inGame ? " Restoring works from the title screen." : "");
-        foreach (Backup b in list)
+
+        // Automatic backups past the newest few are the ones kept as each day's backup.
+        var autos = list.Where(b => b.Auto).ToList();
+        var daily = new HashSet<Backup>(autos.Skip(_v.Options.KeepAuto));
+        _sel ??= list.FirstOrDefault();
+        for (int i = 0; i < list.Count; )
         {
-            TreeItem t = _table.CreateItem(root);
-            t.SetMetadata(0, b.File);
-            t.SetText(0, b.Time.ToString("MMM d, HH:mm"));
-            t.SetTooltipText(0, Ago(b.Time));
-            t.SetText(1, Why(b));
-            t.SetCustomColor(1, b.Auto ? Kit.Dim : Kit.Link);
-            t.SetText(2, b.TotalLevel.ToString("N0"));
-            t.SetText(3, Num(b.Gp));
-            t.SetCustomColor(3, Kit.Gold);
-            t.SetText(4, b.Note);
-            t.SetTooltipText(4, b.Note);
-            t.SetText(5, $"{b.Bytes / 1024.0:0} KB");
-            t.SetCustomColor(5, Kit.Dim);
-            if (b == _sel) t.Select(0);
+            DateTime day = list[i].Time.Date;
+            var dayList = list.Skip(i).TakeWhile(b => b.Time.Date == day).ToList();
+            TreeItem d = Kit.Day(_table, root, day, $"{dayList.Count} backup{(dayList.Count == 1 ? "" : "s")}", _open, col: 1);
+            foreach (Backup b in dayList)
+            {
+                Backup? older = i + 1 < list.Count ? list[i + 1] : null;
+                i++;
+                TreeItem t = _table.CreateItem(d);
+                t.SetMetadata(0, b.File);
+                t.SetText(0, b.Time.ToString("HH:mm"));
+                t.SetTooltipText(0, $"{b.Time:dddd, MMM d, HH:mm} ({Ago(b.Time)})");
+                t.SetText(1, Why(b) + (daily.Contains(b) ? ", kept for the day" : ""));
+                t.SetTooltipText(1, daily.Contains(b) ? "Past the newest automatic backups you keep, so it stays as this day's backup." : "");
+                t.SetCustomColor(1, b.Auto ? Kit.Dim : Kit.Link);
+                t.SetText(2, b.TotalLevel.ToString("N0"));
+                t.SetText(3, Num(b.Gp));
+                t.SetCustomColor(3, Kit.Gold);
+                t.SetText(4, older == null ? "" : Change(older, b));
+                t.SetCustomColor(4, Kit.Dim);
+                t.SetText(5, b.Note);
+                t.SetTooltipText(5, b.Note.Length > 0 ? b.Note : "Click to add a note");
+                t.SetEditable(5, true);
+                t.SetText(6, $"{b.Bytes / 1024.0:0} KB");
+                t.SetCustomColor(6, Kit.Dim);
+                if (_sel != null && b.File == _sel.File) { d.Collapsed = false; t.Select(0); }
+            }
         }
         if (list.Count == 0)
         {
             TreeItem t = _table.CreateItem(root);
-            t.SetText(0, "No backups for this character yet.");
-            t.SetCustomColor(0, Kit.Dim);
+            t.SetText(1, "No backups for this character yet. Back up now makes one.");
+            t.SetCustomColor(1, Kit.Dim);
         }
         Select(_sel?.File);
+    }
+
+    /// <summary>"+1 level, +600 GP": how far this backup is from the one before it.</summary>
+    static string Change(Backup before, Backup b)
+    {
+        var parts = new List<string>();
+        int lv = b.TotalLevel - before.TotalLevel;
+        long gp = b.Gp - before.Gp;
+        if (lv != 0) parts.Add($"{(lv > 0 ? "+" : "")}{lv} level{(Math.Abs(lv) == 1 ? "" : "s")}");
+        if (gp != 0) parts.Add($"{(gp > 0 ? "+" : "-")}{Num(Math.Abs(gp))} GP");
+        return parts.Count == 0 ? "no change" : string.Join(", ", parts);
+    }
+
+    void Say(string text, Color color)
+    {
+        _msg.Text = text;
+        _msg.Modulate = color;
     }
 
     void Select(string? file)
@@ -186,14 +233,12 @@ sealed class AnchorWindow
         _sel = who == null || file == null ? null : _v.Backups(who.Id).FirstOrDefault(b => b.File == file);
         bool on = _sel != null;
         _confirmUntil = 0;
-        _copy.Disabled = _delete.Disabled = _saveNote.Disabled = !on;
-        _editNote.Editable = on;
-        _editNote.Text = _sel?.Note ?? "";
+        _copy.Disabled = _delete.Disabled = !on;
         bool inGame = KitGame.Current != null;
         _restore.Disabled = !on || inGame;
         _restore.Text = "Restore this backup";
         _restore.TooltipText = inGame ? "Return to the title screen first: the open character would save over a restore within seconds." : "";
-        _selLabel.Text = _sel == null ? "Pick a backup." : $"{_sel.Time:MMM d, HH:mm}, level {_sel.TotalLevel:N0}";
+        _selLabel.Text = _sel == null ? "" : $"Picked: {_sel.Time:MMM d, HH:mm}, level {_sel.TotalLevel:N0}";
     }
 
     void BackupNow()
@@ -253,12 +298,5 @@ sealed class AnchorWindow
         _sel = null;
         _msg.Text = "Deleted.";
         _msg.Modulate = Kit.Text;
-    }
-
-    void SaveNote()
-    {
-        Character? who = Who;
-        if (who == null || _sel == null) return;
-        _v.SetNote(who.Id, _sel, _editNote.Text);
     }
 }

@@ -37,8 +37,7 @@ static class ModsMenu
         s_update.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         s_update.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         s_update.CustomMinimumSize = new Vector2(300, 0);
-        var auto = new CheckBox { Text = "Check daily", ButtonPressed = LoaderState.Get().CheckUpdates };
-        auto.TooltipText = "Once a day, ask GitHub for the newest Astrolabe release. Only the release list is read.";
+        var auto = Kit.Check("Check daily", LoaderState.Get().CheckUpdates, null, "Once a day, ask GitHub for the newest Astrolabe release. Only the release list is read.");
         auto.Toggled += on => { LoaderState.Get().CheckUpdates = on; LoaderState.Save(); if (on) Updates.CheckNow(announce: false); else RefreshUpdate(); };
         Button now = Kit.Btn("Check now", () => { Updates.CheckNow(announce: false); RefreshUpdate(); });
         s_release = Kit.Btn("Get updates", () => OS.ShellOpen(Updates.ReleasePage), action: true);
@@ -67,7 +66,7 @@ static class ModsMenu
         scale.Select(Array.IndexOf(steps, steps.OrderBy(f => Math.Abs(f - WindowPrefs.Scale)).First()));
         scale.ItemSelected += i => WindowPrefs.SetScale(steps[i]);
         var reset = Kit.Btn("Fit all windows again", WindowPrefs.ResetSizes);
-        reset.TooltipText = "Forget the sizes you dragged windows to; each fits its content again.";
+        reset.TooltipText = "Forget the sizes and places you dragged windows to. Every window and each of its tabs fits its content again, centred on screen.";
         s_win.Body.AddChild(Kit.Row(Kit.Label("Mod window size:", null, 0, "Dim"), scale,
             Kit.Label("on top of the game's UI Scale. Drag a window's corner to resize it.", null, 13, "Dim"), Kit.Spacer(), reset));
 
@@ -75,7 +74,7 @@ static class ModsMenu
             new TourStep("Astrolabe", "This menu lists every mod, its window and its key. Each mod window has its own Help and Tour in its title bar."),
 
             new TourStep("Updates", "Once a day the loader checks for newer versions. When there are some, [b]Get updates[/b] opens the download page. [b]Report a bug[/b] copies everything needed to find a problem.", () => updateRow),
-            new TourStep("Your mods", "One line per mod. Click its name to open it, and its key to change the key (press the new key, Esc cancels); [b]Off[/b] takes the key away. If a mod has a problem it says so in red or gold beside the version; hover for details, and [b]Report[/b] sends them to be fixed.", () => s_list),
+            new TourStep("Your mods", "One line per mod. Click its name to open it, and its key to change the key (press the new key, Esc cancels); [b]Clear key[/b] takes the key away (the window still opens from here). If a mod has a problem it says so in red or gold beside the version; hover for details, and [b]Report[/b] sends them to be fixed.", () => s_list),
             new TourStep("This menu's key", "Change the key that opens this menu, open the log or the mods folder.", () => s_menuKey.GetParent() as Control));
 
         s_win.Opened += Rebuild;
@@ -104,6 +103,18 @@ static class ModsMenu
         : m.Missing.Count > 0 ? ($"{m.Missing.Count} game feature(s) gone in this game version", Kit.Gold, "Not found: " + string.Join("\n", m.Missing.Take(20)))
         : m.Errors > 0 ? ($"{m.Errors} error(s) this session", Kit.Gold, m.LastError)
         : ("", Kit.Good, "");
+
+    /// <summary>What each Astrolabe window is for, in a few words, beside its name.</summary>
+    static readonly System.Collections.Generic.Dictionary<string, string> s_about = new()
+    {
+        ["Anchor"] = "save backups",
+        ["Beacon"] = "alerts when something needs you",
+        ["Course"] = "queue your actions",
+        ["Deckhand"] = "ranching, the mill and farming",
+        ["Hold"] = "your bank: worth, rules, shop",
+        ["Logbook"] = "XP and GP per hour, drops",
+        ["Spyglass"] = "where an item comes from and what it's for",
+    };
 
     // One card per mod: its window buttons with their keys, the version, and anything wrong with it.
     static void Rebuild()
@@ -142,8 +153,10 @@ static class ModsMenu
 
             // Version, update and health go on the first line.
             var about = new HBoxContainer();
+            about.AddThemeConstantOverride("separation", 10);
             if (info != null) about.AddChild(Kit.Label(info.Version, null, 13, "Dim"));
             else if (name == Loader.Name) about.AddChild(Kit.Label(Loader.Version, null, 13, "Dim"));
+            if (windows[name].FirstOrDefault() is ModWindow w0 && s_about.TryGetValue(w0.Title, out string? what)) about.AddChild(Kit.Label(what, null, 13));
             var newer = Updates.Newer.FirstOrDefault(n => n.Name == (name == Loader.Name ? "Loader" : name));
             if (newer.Name != null) about.AddChild(Kit.Label($"{newer.Latest} out", Kit.Link, 13));
             (string State, Color Color, string Detail) h = info != null ? Health(info) : ("", Kit.Good, "");
@@ -165,12 +178,16 @@ static class ModsMenu
                 open.Alignment = HorizontalAlignment.Left;
                 ModWindow win = w;
                 Button key = KeyButton(() => win.KeyLabel.Length > 0 ? win.KeyLabel : "No key", k => Hotkeys.Rebind(win, k));
-                Button off = Kit.Btn("Off", () => Hotkeys.Rebind(win, KeyChord.None));
+                Button off = Kit.Btn("Clear key", () => Hotkeys.Rebind(win, KeyChord.None));
                 off.Disabled = w.Key.IsNone;
-                off.TooltipText = "Take the key off this window";
+                off.TooltipText = "Take the key off this window. It still opens from here.";
 
                 var row = Kit.Row(open);
-                if (first) { row.AddChild(about); first = false; }
+                if (first)
+                {
+                    row.AddChild(about);
+                    first = false;
+                }
                 row.AddChild(Kit.Spacer());
                 string clash = string.Join(", ", Hotkeys.Clashes(w).Select(o => o.Title));
                 if (clash.Length > 0) row.AddChild(Kit.Label("same key as " + clash, Kit.Gold, 13));

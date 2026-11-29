@@ -24,6 +24,9 @@ sealed partial class KitWindow
     readonly string _key;
     bool _dragging, _resizing;
     bool _placed;
+    // Where the window belongs (centred, or where it was dragged). Keeping it on screen moves it only for as long as
+    // it doesn't fit there, so a window that is briefly tall while it settles doesn't stay pushed up.
+    Vector2 _home;
     Vector2 _resizeFrom, _sizeFrom;
 
     // Windows stack in the order they were last opened or clicked (canvas layers 64 and up; Godot caps them at 128).
@@ -156,7 +159,7 @@ sealed partial class KitWindow
             CustomMinimumSize = new Vector2(18, 18),
             MouseDefaultCursorShape = Control.CursorShape.Fdiagsize,
             MouseFilter = Control.MouseFilterEnum.Stop,
-            TooltipText = "Drag to resize. Double-click to fit the content again.",
+            TooltipText = "Drag to resize (each tab keeps its own size). Double-click to fit the content again.",
             SizeFlagsVertical = Control.SizeFlags.ShrinkEnd,
         };
         grip.Draw += () =>
@@ -178,6 +181,7 @@ sealed partial class KitWindow
 
         _layer.Scale = Vector2.One * WindowPrefs.Scale;
         WindowPrefs.ScaleChanged += OnScale;
+        WindowPrefs.WasReset += OnReset;
         s_all.Add(this);
         if (!s_guard)
         {
@@ -187,8 +191,29 @@ sealed partial class KitWindow
         ((SceneTree)Engine.GetMainLoop()).Root.AddChild(_layer);
     }
 
-    /// <summary>True once the window has been resized by hand: it keeps that size instead of fitting its content.</summary>
-    bool Sized => WindowPrefs.SizeOf(_key) != null;
+    /// <summary>True once the page showing has been resized by hand: it keeps that size instead of fitting its content.</summary>
+    bool Sized => WindowPrefs.SizeOf(SizeKey) != null;
+
+    // Each page (a tab, a section) has its own size: its content's, or the size you dragged it to.
+    string _page = "";
+    string SizeKey => _page.Length == 0 ? _key : _key + "#" + _page;
+
+    /// <summary>
+    /// The window now shows another page (a tab or a section). It takes that page's own size: fitted to what's on it
+    /// (growing or shrinking), or the size you dragged that page to. Double-clicking the corner resets only that page.
+    /// </summary>
+    public void SetPage(string page)
+    {
+        if (page == _page) return;
+        _page = page;
+        // After the switch has laid out, so the new page's size is known.
+        Callable.From(() =>
+        {
+            if (!_layer.Visible) return;
+            Layout();
+            KeepOnScreen();
+        }).CallDeferred();
+    }
 
     /// <summary>The screen in this window's units (the Mods menu scale applied).</summary>
     Vector2 Screen => Root.GetViewportRect().Size / WindowPrefs.Scale;
@@ -205,12 +230,32 @@ sealed partial class KitWindow
         if (_layer.Visible) { Layout(); Callable.From(KeepOnScreen).CallDeferred(); }
     }
 
+    /// <summary>
+    /// "Fit all windows again": every page's size and the window's place were forgotten. An open window refits the page
+    /// it shows and moves to the middle of the screen, as when first opened; a closed one does that the next time it opens.
+    /// </summary>
+    void OnReset()
+    {
+        _placed = false;
+        _resizing = _dragging = false;
+        if (!_layer.Visible) return;
+        Root.Size = Vector2.Zero;
+        Layout();
+        // Wrapped text and tables settle over a frame or two at the new width; fit again once they have, then centre.
+        ((SceneTree)Engine.GetMainLoop()).CreateTimer(0.05).Timeout += () =>
+        {
+            if (!_layer.Visible) return;
+            Layout();
+            Center();
+        };
+    }
+
     /// <summary>Sizes the window: the saved size, or the content's size; either way no bigger than the screen.</summary>
     void Layout()
     {
         Vector2 screen = Screen;
         Vector2 room = new(Mathf.Max(320, screen.X - 24), Mathf.Max(240, screen.Y - 24));
-        if (WindowPrefs.SizeOf(_key) is Vector2 saved)
+        if (WindowPrefs.SizeOf(SizeKey) is Vector2 saved)
         {
             Root.CustomMinimumSize = Vector2.Zero;
             _scroll.CustomMinimumSize = Vector2.Zero;
@@ -287,7 +332,7 @@ sealed partial class KitWindow
             if (mb.DoubleClick)
             {
                 _resizing = false;
-                WindowPrefs.SetSize(_key, null);
+                WindowPrefs.SetSize(SizeKey, null);
                 Layout();
                 Callable.From(KeepOnScreen).CallDeferred();
                 return;
@@ -301,7 +346,7 @@ sealed partial class KitWindow
                 Root.CustomMinimumSize = Vector2.Zero;
                 _scroll.CustomMinimumSize = Vector2.Zero;
             }
-            else WindowPrefs.SetSize(_key, Root.Size);
+            else WindowPrefs.SetSize(SizeKey, Root.Size);
         }
         else if (e is InputEventMouseMotion && _resizing)
         {
@@ -348,9 +393,17 @@ sealed partial class KitWindow
         _layer.Visible = true;
         BringToFront();
         Layout();   // the saved size, or shrink back to the content's size
-        // Containers settle over a frame or two; place after that, and keep the window on screen.
-        if (!_placed) ((SceneTree)Engine.GetMainLoop()).CreateTimer(0.05).Timeout += Center;
-        else Callable.From(KeepOnScreen).CallDeferred();
+        // Containers settle over a frame or two. While they do, wrapped text is briefly tall (narrow before the width
+        // settles) and only grows the window, so fit again once settled, then place it and keep it on screen.
+        // Unseen until then, so it doesn't flicker from where the tall frame put it.
+        Root.Modulate = new Color(1, 1, 1, 0);
+        ((SceneTree)Engine.GetMainLoop()).CreateTimer(0.05).Timeout += () =>
+        {
+            Root.Modulate = Colors.White;
+            if (!_layer.Visible) return;
+            Layout();
+            if (!_placed) Center(); else KeepOnScreen();
+        };
         Opened?.Invoke();
         OfferTour();
     }
@@ -378,6 +431,7 @@ sealed partial class KitWindow
         Stack.Remove(_layer);
         s_all.Remove(this);
         WindowPrefs.ScaleChanged -= OnScale;
+        WindowPrefs.WasReset -= OnReset;
         _layer.QueueFree();
     }
 
@@ -385,7 +439,7 @@ sealed partial class KitWindow
     {
         Vector2 screen = Screen;
         // Where it was last dragged to, else the middle of the screen.
-        Root.Position = WindowPrefs.PositionOf(_key) ?? ((screen - Root.Size) / 2).Floor();
+        _home = WindowPrefs.PositionOf(_key) ?? ((screen - Root.Size) / 2).Floor();
         _placed = true;
         KeepOnScreen();
     }
@@ -394,7 +448,8 @@ sealed partial class KitWindow
     {
         Vector2 screen = Screen;
         Vector2 max = new(Mathf.Max(0, screen.X - Root.Size.X), Mathf.Max(0, screen.Y - Root.Size.Y));
-        Root.Position = new Vector2(Mathf.Clamp(Root.Position.X, 0, max.X), Mathf.Clamp(Root.Position.Y, 0, max.Y));
+        Vector2 at = _placed ? _home : Root.Position;
+        Root.Position = new Vector2(Mathf.Clamp(at.X, 0, max.X), Mathf.Clamp(at.Y, 0, max.Y));
     }
 
     /// <summary>Puts this window above every other kit window.</summary>
@@ -428,6 +483,7 @@ sealed partial class KitWindow
             Vector2 screen = Screen;
             Vector2 p = Root.GetGlobalMousePosition() - _grab;
             Root.Position = new Vector2(Mathf.Clamp(p.X, -Root.Size.X + 80, screen.X - 80), Mathf.Clamp(p.Y, 0, screen.Y - 40)).Round();
+            _home = Root.Position;
         }
     }
 }
@@ -442,7 +498,7 @@ static class WindowPrefs
     static JsonObject D => Shared.Get("prefs", Load);
     static List<Action> ScaleHandlers => Shared.Get("scaleChanged", () => new List<Action>());
 
-    /// <summary>The scale changed, or every window was reset (refit and recentre).</summary>
+    /// <summary>The scale changed (refit each open window).</summary>
     public static event Action? ScaleChanged
     {
         add { if (value != null) ScaleHandlers.Add(value); }
@@ -470,13 +526,23 @@ static class WindowPrefs
     public static Vector2? PositionOf(string window) => Pair("Positions", window);
     public static void SetPosition(string window, Vector2 at) => SetPair("Positions", window, at);
 
-    /// <summary>Every window back to fitting its content, centred on screen.</summary>
+    static List<Action> ResetHandlers => Shared.Get("sizesReset", () => new List<Action>());
+
+    /// <summary>Every window's sizes and place were forgotten (see <see cref="ResetSizes"/>).</summary>
+    public static event Action? WasReset
+    {
+        add { if (value != null) ResetHandlers.Add(value); }
+        remove { if (value != null) ResetHandlers.Remove(value); }
+    }
+
+    /// <summary>Every window, and every tab in it, back to fitting its content, centred on screen.</summary>
     public static void ResetSizes()
     {
         D["Sizes"] = new JsonObject();
         D["Positions"] = new JsonObject();
         Save();
-        RaiseScale();
+        foreach (Action a in ResetHandlers.ToArray())
+            try { a(); } catch (Exception e) { KitLog.Write("Kit: window reset failed: " + e.Message); }
     }
 
     /// <summary>True once the window's tour was offered (taken, or the window closed).</summary>

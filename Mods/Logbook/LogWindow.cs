@@ -24,8 +24,10 @@ sealed class LogWindow
     readonly Label _head, _money, _away;
     readonly Tree _skills, _items, _drops;
     readonly CheckBox _rareOnly, _panelOn;
-    readonly ItemList _pastList;
+    readonly Tree _pastList;
     readonly Label _pastText;
+    readonly Dictionary<string, bool> _pastOpen = new();
+    Session? _pastShown;
     List<Session> _past = new();
     double _next;
 
@@ -33,6 +35,7 @@ sealed class LogWindow
     {
         _t = t;
         _win = new KitWindow("Logbook", "what you gained, and how fast", new Vector2(940, 0));
+        _win.SetPage("tab0");   // each tab has its own size
         _win.SetHelp(Help.Text);
         Button restart = Kit.Btn("Start a new session", () => _t.Restart());
         restart.TooltipText = "End this session (it goes to Past sessions) and start counting from now";
@@ -55,17 +58,18 @@ sealed class LogWindow
         now.AddChild(_head);
         _money = Wrapped("");
         now.AddChild(_money);
-        _skills = Table(new[] { "Skill", "XP gained", "XP per hour", "Level", "Next level in", "Actions" }, new[] { 200, 110, 110, 90, 120, 100 }, 230);
+        _skills = Table(new[] { "Skill", "XP gained", "XP per hour", "Level", "Next level in", "Actions" }, new[] { 200, 110, 110, 90, 120, 100 }, 90);
         now.AddChild(_skills);
-        _items = Table(new[] { "Item", "Gained", "Per hour", "Worth per hour", "Used" }, new[] { 280, 100, 100, 130, 100 }, 200);
+        // Net: what came in less what was used (wheat into the mill, logs into the fire), so one column says it.
+        _items = Table(new[] { "Item", "Net", "Per hour", "Worth per hour" }, new[] { 300, 120, 110, 140 }, 90);
         now.AddChild(_items);
         _away = Wrapped("");
         now.AddChild(_away);
 
         // ---- notable drops ----
         var drops = Panel(1);
-        _rareOnly = new CheckBox { Text = "Only rare drops" };
-        _rareOnly.Toggled += on => { _t.SetOption(o => o.RareOnly = on); Refresh(); };
+        _rareOnly = Kit.Check("Only rare drops", false, on => { _t.SetOption(o => o.RareOnly = on); Refresh(); },
+            "Untick to also list each item the first time it comes in this session");
         drops.AddChild(Kit.Row(_rareOnly, Kit.Spacer(),
             Kit.Label("Rare: came in at most once per 40 actions of what you were doing. First: not seen before this session.", null, 12, "Dim")));
         _drops = Table(new[] { "Time", "Item", "Amount", "Why it is here" }, new[] { 120, 300, 90, 330 }, 430);
@@ -73,8 +77,15 @@ sealed class LogWindow
 
         // ---- past sessions ----
         var past = Panel(2);
-        _pastList = new ItemList { CustomMinimumSize = new Vector2(330, 430) };
-        _pastList.ItemSelected += i => ShowPast((int)i);
+        _pastList = new Tree { Columns = 2, HideRoot = true, SelectMode = Tree.SelectModeEnum.Row, CustomMinimumSize = new Vector2(360, 430) };
+        _pastList.SetColumnExpand(0, false);
+        _pastList.SetColumnCustomMinimumWidth(0, 70);
+        Kit.FoldDays(_pastList, _pastOpen);
+        _pastList.ItemSelected += () =>
+        {
+            TreeItem? it = _pastList.GetSelected();
+            if (it != null && it.GetMetadata(0).VariantType == Variant.Type.Int) ShowPast(it.GetMetadata(0).AsInt32());
+        };
         _pastText = Wrapped("Pick a session.");
         _pastText.CustomMinimumSize = new Vector2(520, 0);
         _pastText.SizeFlagsVertical = Control.SizeFlags.ShrinkBegin;
@@ -82,10 +93,9 @@ sealed class LogWindow
 
         // ---- options ----
         var opts = Panel(3);
-        _panelOn = new CheckBox { Text = "Show a small panel with your XP and GP per hour (drag it anywhere, \"–\" folds it)" };
-        _panelOn.Toggled += on => _t.SetOption(o => o.Panel = on);
-        opts.AddChild(_panelOn);
-        opts.AddChild(Kit.Row(Kit.Btn("Put the panel back in its first spot", () => _t.SetOption(o => { o.PanelX = o.PanelY = -1; o.PanelMin = false; }))));
+        _panelOn = Kit.Check("Show a small panel with your XP and GP per hour", false, on => _t.SetOption(o => o.Panel = on));
+        opts.AddChild(Kit.WithHint(_panelOn, "Drag it anywhere; \"–\" folds it, a click opens Logbook."));
+        opts.AddChild(Kit.Indent(Kit.Row(Kit.Btn("Put the panel back in its first spot", () => _t.SetOption(o => { o.PanelX = o.PanelY = -1; o.PanelMin = false; }))), 28));
         opts.AddChild(Wrapped("A session starts when you load a character and ends when you close the game or press \"Start a new session\". "
             + "The last 60 are kept under Past sessions. Time the game spends catching up on time away is not counted in the per-hour rates; "
             + "it shows on its own as \"Last time away\"."));
@@ -93,14 +103,33 @@ sealed class LogWindow
         _win.Opened += () => { Show(_tab); Refresh(); };
         // Tick refreshes every 2 seconds; tables update in place, so scrolling and selection stay put.
 
-        _win.SetTour(
-            new TourStep("What Logbook does", "Logbook counts what you gain while you play: XP, items, gold and drops, with rates per hour. It starts counting when you load a character."),
-            new TourStep("This session", "Your XP and GP per hour so far, and what you earned while away.", () => _head, () => Show(0)),
-            new TourStep("Skills", "XP gained, XP per hour, and how long until the next level at this rate. Click a column title to sort.", () => _skills, () => Show(0)),
-            new TourStep("Items", "Everything that came in or went out, per hour, and what it is worth.", () => _items, () => Show(0)),
-            new TourStep("Notable drops", "Rare drops (at most 1 in 40 actions) and items you got for the first time. Beacon can chime on rare drops.", () => _drops, () => Show(1)),
-            new TourStep("Past sessions", "The last 60 sessions, kept between game runs. Pick one to see what it earned.", () => _pastList, () => Show(2)),
-            new TourStep("New session", "Starts counting again from now, for timing one activity against another.", () => restart, () => Show(0)));
+        _win.SetTours(
+            ("The basics (start here)", new[]
+            {
+                new TourStep("What Logbook does", "Logbook counts what you gain while you play: XP, items, gold and drops, with rates per hour. It starts counting when you load a character. Each tab has its own tour under [b]Tour[/b]."),
+                new TourStep("This session", "Your XP and GP per hour so far, and what you earned while away.", () => _head, () => Show(0)),
+                new TourStep("New session", "Starts counting again from now, for timing one activity against another. The old one goes to Past sessions.", () => restart, () => Show(0)),
+            }),
+            ("This session", new[]
+            {
+                new TourStep("Money", "Gold and other currencies gained (and spent), and what the items you gained sell for, per hour.", () => _money, () => Show(0)),
+                new TourStep("Skills", "XP gained, XP per hour over the last 10 minutes (hover for the whole session), level, and how long until the next level at this rate.", () => _skills, () => Show(0)),
+                new TourStep("Items", "What came in less what was used, per hour, and what that is worth. Red means you used more than you got.", () => _items, () => Show(0)),
+                new TourStep("Time away", "What came in while the game caught up on time away. It isn't counted in the per-hour rates.", () => _away, () => Show(0)),
+            }),
+            ("Notable drops", new[]
+            {
+                new TourStep("Notable drops", "Rare drops (at most 1 in 40 actions of what you were doing). Untick Only rare drops to also see each item the first time it comes in this session. Beacon can chime on rare drops.", () => _drops, () => Show(1)),
+            }),
+            ("Past sessions", new[]
+            {
+                new TourStep("Sessions by day", "The last 60 sessions, kept between game runs, in days that fold (click one). The day's line has its total XP.", () => _pastList, () => Show(2)),
+                new TourStep("What a session earned", "The newest opens by itself; click another to see its XP, gold, most gained items and rare drops.", () => _pastText, () => Show(2)),
+            }),
+            ("Options", new[]
+            {
+                new TourStep("The XP panel", "A small panel with your XP and GP per hour while you play. Drag it anywhere; the button puts it back.", () => _panelOn, () => Show(3)),
+            }));
     }
 
     public void Toggle() => _win.Toggle();
@@ -149,6 +178,7 @@ sealed class LogWindow
             _panels[i].Visible = i == which;
             _tabButtons[i].SetPressedNoSignal(i == which);
         }
+        _win.SetPage("tab" + which);
         if (which == 2) RefreshPast();
         else Refresh();
     }
@@ -238,6 +268,7 @@ sealed class LogWindow
             double? h = _t.HoursToLevel(game, id);
             r.SetText(4, h == null ? "" : Span(h.Value));
             r.SetText(5, line.Actions > 0 ? Num(line.Actions) : "");
+            r.SetCustomColor(0, Kit.Text);
         }
         if (list.Count == 0)
         {
@@ -246,26 +277,37 @@ sealed class LogWindow
             for (int c = 1; c < _skills.Columns; c++) r.SetText(c, "");
             r.SetCustomColor(0, Kit.Dim);
         }
+        Kit.FitRows(_skills, 90, 300);
     }
 
     void FillItems(Session s, Game? game)
     {
-        var ids = s.Gained.Keys.Union(s.Used.Keys).OrderByDescending(id => s.Gained.TryGetValue(id, out long g) ? g : 0).Take(200).ToList();
-        TreeItem[] rows = Kit.Rows(_items, ids.Count);
+        long Net(string id) => (s.Gained.TryGetValue(id, out long g) ? g : 0) - (s.Used.TryGetValue(id, out long u) ? u : 0);
+        var ids = s.Gained.Keys.Union(s.Used.Keys).Where(id => Net(id) != 0).OrderByDescending(id => Math.Abs(s.ValueOf(id, Math.Abs(Net(id))))).ThenByDescending(id => Math.Abs(Net(id))).Take(200).ToList();
+        TreeItem[] rows = Kit.Rows(_items, Math.Max(1, ids.Count));
         for (int i = 0; i < ids.Count; i++)
         {
             string id = ids[i];
-            long g = s.Gained.TryGetValue(id, out long a) ? a : 0, u = s.Used.TryGetValue(id, out long b) ? b : 0;
+            long g = s.Gained.TryGetValue(id, out long a) ? a : 0, u = s.Used.TryGetValue(id, out long b) ? b : 0, net = g - u;
             TreeItem r = rows[i];
             r.SetText(0, s.NameOf(id));
             r.SetIcon(0, ItemIcon(game, id));
-            r.SetText(1, g > 0 ? Num(g) : "");
-            r.SetText(2, g > 0 ? Num(g / s.Hours) : "");
-            long worth = s.ValueOf(id, g);
-            r.SetText(3, worth > 0 ? Num(worth / s.Hours) + " GP" : "");
-            r.SetText(4, u > 0 ? Num(u) : "");
-            if (u > 0) r.SetCustomColor(4, Kit.Dim);
+            r.SetText(1, (net > 0 ? "+" : "-") + Num(Math.Abs(net)));
+            r.SetTooltipText(1, $"Gained {g:N0}, used {u:N0}");
+            r.SetText(2, (net > 0 ? "+" : "-") + Num(Math.Abs(net) / s.Hours));
+            long worth = s.ValueOf(id, Math.Abs(net));
+            r.SetText(3, worth > 0 ? (net > 0 ? "" : "-") + Num(worth / s.Hours) + " GP" : "");
+            Color c = net > 0 ? Kit.Text : Kit.Bad;
+            for (int col = 1; col <= 3; col++) r.SetCustomColor(col, c);
         }
+        if (ids.Count == 0)
+        {
+            TreeItem r = rows[0];
+            for (int c = 0; c < _items.Columns; c++) { r.SetText(c, ""); r.SetIcon(c, null); }
+            r.SetText(0, "Nothing yet. Items fill in as they come in or get used.");
+            r.SetCustomColor(0, Kit.Dim);
+        }
+        Kit.FitRows(_items, 90, 330);
     }
 
     void FillDrops(Session s, Game? game)
@@ -309,18 +351,38 @@ sealed class LogWindow
     {
         _past = _t.Past();
         _pastList.Clear();
-        foreach (Session p in _past)
+        TreeItem root = _pastList.CreateItem();
+        var withIndex = _past.Select((p, i) => (p, i)).ToList();
+        foreach (var day in withIndex.GroupBy(x => x.p.StartedUtc.ToLocalTime().Date))
         {
-            double xp = p.Skills.Values.Sum(x => x.Xp);
-            _pastList.AddItem($"{p.StartedUtc.ToLocalTime():MMM d HH:mm}, {Span(p.Hours)}, +{Num(xp)} XP");
+            double dayXp = day.Sum(x => x.p.Skills.Values.Sum(l => l.Xp));
+            double dayHours = day.Sum(x => x.p.Hours);
+            TreeItem d = Kit.Day(_pastList, root, day.Key, $"{Span(dayHours)}, +{Num(dayXp)} XP", _pastOpen, col: 1);
+            foreach (var (p, i) in day)
+            {
+                TreeItem r = _pastList.CreateItem(d);
+                r.SetMetadata(0, i);
+                r.SetText(0, p.StartedUtc.ToLocalTime().ToString("HH:mm"));
+                r.SetCustomColor(0, Kit.Dim);
+                r.SetText(1, $"{Span(p.Hours)}, +{Num(p.Skills.Values.Sum(x => x.Xp))} XP");
+                if (_pastShown != null ? p.StartedUtc == _pastShown.StartedUtc : i == 0) r.Select(0);
+            }
         }
-        _pastText.Text = _past.Count == 0 ? "No past sessions yet. One is kept each time you close the game or start a new session." : "Pick a session.";
+        if (_past.Count == 0)
+        {
+            _pastText.Text = "No past sessions yet. One is kept each time you close the game or start a new session.";
+            return;
+        }
+        // The newest (or the one you had open) shows straight away.
+        int show = _pastShown == null ? 0 : Math.Max(0, _past.FindIndex(p => p.StartedUtc == _pastShown.StartedUtc));
+        ShowPast(show);
     }
 
     void ShowPast(int i)
     {
         if (i < 0 || i >= _past.Count) return;
         Session p = _past[i];
+        _pastShown = p;
         var lines = new List<string>
         {
             $"{p.StartedUtc.ToLocalTime():dddd MMM d, HH:mm} to {p.LastUtc.ToLocalTime():HH:mm}: {Span(p.Hours)} of play.",
