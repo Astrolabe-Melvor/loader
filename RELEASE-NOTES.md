@@ -2,6 +2,14 @@ Extract the zips into the Melvor Idle 2 game folder (next to the game's program)
 
 Already using Melvor Mod Loader? Keep it and extract only the mod zips you want. Astrolabe mods now run on either loader. Update all Astrolabe mods together with this release.
 
+## 0.5.2
+- Course 0.14.3: no longer starts actions you haven't unlocked. A step checks the game's requirements first and stops, saying what it needs, if something is still locked. Please update.
+- Course 0.14.3: planning a locked item plans its unlock: levels, Astrology training, and studying the constellation until you observe the place.
+- Course 0.14.3: Add a step adds what opens a locked action with it, or explains why it can't. Planning goes through locked ingredients too (Moonlight Minnow: train Cooking, open Moonlit Stream, fish, cook).
+- Course 0.14.3: planned steps and unlock steps stay together as a foldable group that moves as one.
+- Spyglass 0.4.0: hover an item anywhere and press F10 to look it up; item tooltips show how to get the item (can be turned off). Thanks to luosky for the idea.
+- Deckhand 0.3.2: the mill only switches to unlocked products.
+
 ## 0.5.1
 - Loader 0.5.1: Preview in Report a bug shows the whole report before you copy it.
 - All mods (Anchor 0.3.1, Beacon 0.5.1, Course 0.14.2, Deckhand 0.3.1, Hold 0.7.1, Logbook 0.4.1, Spyglass 0.3.1): windows no longer grow for nothing when a list refreshes, and shrink back when you hide Preview or Help.

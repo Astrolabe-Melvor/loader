@@ -14,7 +14,7 @@ namespace Astrolabe.Course;
 /// </summary>
 /// <remarks>
 /// Format: { "loop":false, "steps":[ { "a":"Skill:Action", "area":"Area", "g":"BankCount", "n":100,
-/// "i":"Item", "s":"Skill", "l":1 } ] }. "a" is "Skill:*best" to train a skill, "*sell" to sell "i", "*shop:Purchase" to buy until the bank holds "n" of "i".
+/// "i":"Item", "s":"Skill", "l":1, "gp":"group", "gn":"group name" } ] }. "a" is "Skill:*best" to train a skill, "*sell" to sell "i", "*shop:Purchase" to buy until the bank holds "n" of "i".
 /// </remarks>
 static class ShareCode
 {
@@ -35,6 +35,12 @@ static class ShareCode
             if (s.Action.Area.Length > 0) o["area"] = Catalog.Local(s.Action.Area);
             if (s.Item.Length > 0) o["i"] = Catalog.Local(s.Item);
             if (s.Skill.Length > 0) o["s"] = Catalog.Local(s.Skill);
+            if (s.Group.Length > 0) { o["gp"] = s.Group; o["gn"] = s.GroupName; }
+            if (s.Opens != null)
+            {
+                o["o"] = $"{Catalog.Local(s.Opens.Entity)}:{Catalog.Local(s.Opens.Target)}";
+                if (s.Opens.Area.Length > 0) o["oa"] = Catalog.Local(s.Opens.Area);
+            }
             steps.Add(o);
         }
         var root = new JsonObject { ["loop"] = q.Loop, ["steps"] = steps };
@@ -60,6 +66,7 @@ static class ShareCode
         string ItemName(string id) => items.FirstOrDefault(i => i.Id == id).Name ?? id;
         SkillChoice? Skill(string local) => skills.FirstOrDefault(s => Catalog.Local(s.Id) == local || s.Name == local);
 
+        var groups = new Dictionary<string, string>();   // the code's group ids to new ones, so they never clash with yours
         foreach (JsonNode? n in root?["steps"]?.AsArray() ?? new JsonArray())
         {
             if (n == null) continue;
@@ -69,9 +76,31 @@ static class ShareCode
                 Goal = Enum.TryParse(n["g"]?.GetValue<string>(), out Goal g) ? g : Goal.UntilStops,
                 Amount = n["n"]?.GetValue<int>() ?? 1,
             };
+            if (n["gp"]?.GetValue<string>() is { Length: > 0 } gp)
+            {
+                if (!groups.TryGetValue(gp, out string? id)) groups[gp] = id = Guid.NewGuid().ToString("N")[..8];
+                step.Group = id;
+                step.GroupName = n["gn"]?.GetValue<string>() ?? "";
+            }
 
             string itemLocal = n["i"]?.GetValue<string>() ?? "";
-            if (itemLocal.Length > 0 && step.Goal != Goal.Technique)
+            if (step.Goal == Goal.Observed)
+            {
+                // "until you observe X": X is an Astrology observation, found on the action it opens ("o").
+                string o = n["o"]?.GetValue<string>() ?? "";
+                int oc = o.IndexOf(':');
+                SkillChoice? os = oc > 0 ? Skill(o[..oc]) : null;
+                string oarea = n["oa"]?.GetValue<string>() ?? "";
+                ActionChoice? opens = os?.Actions.FirstOrDefault(x => Catalog.Local(x.Ref.Target) == o[(oc + 1)..] && (oarea.Length == 0 || Catalog.Local(x.Ref.Area) == oarea));
+                var ev = opens == null ? null : Catalog.Groups(game, opens.Ref).SelectMany(grp => grp.Conditions)
+                    .OfType<GamesByMalcs.Melvor2.Entities.Astrology.Statistics.AstrologyEventStatisticCondition>()
+                    .FirstOrDefault(cond => Catalog.Local(cond.Event.Id) == itemLocal);
+                if (ev == null) { problems.Add($"Unknown observation {itemLocal}"); continue; }
+                step.Item = ev.Event.Id;
+                step.ItemName = ev.Event.DisplayName.GetPluralText(1);
+                step.Opens = opens!.Ref;
+            }
+            else if (itemLocal.Length > 0 && step.Goal != Goal.Technique)
             {
                 string? id = ItemId(itemLocal);
                 if (id == null) { problems.Add($"Unknown item {itemLocal}"); continue; }

@@ -297,6 +297,8 @@ public sealed class Hand
         FarmingGrainMillComponent? m = Mill(game);
         if (m == null) return "No grain mill.";
         if (m.SelectedRecipe == recipe) return "";
+        // Only what the game's own mill picker would let you pick.
+        if (!recipe.Recipe.Requirements.AreMet || !(recipe.Recipe.DisplayRequirements?.AreMet ?? true)) return "That product isn't unlocked yet.";
         bool wasOn = m.IsActive;
         if (wasOn) m.ToggleGrainMillTimer(false);
         m.CollectReadyItems();

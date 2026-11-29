@@ -2,7 +2,8 @@
 
 Look up any item without leaving the game. Built on Astrolabe Loader. **F10** opens it (rebindable in the F1 Mods menu).
 
-- **Search** every item by name.
+- **Search** every item by name, or hover an item anywhere in the game (bank, shop, drop list) and press **F10** to open it.
+- **In the game's tooltips:** a short "How to get it" list under every item tooltip, with the key that looks it up. Off with one box in the window.
 - **How to get it:** recipes, monster and dungeon drops (with amounts and chances), chests, shops and quest rewards.
 - **Used for:** everything that takes it as an ingredient or cost, and how many.
 - **Needed to unlock or do:** actions and purchases that require it.

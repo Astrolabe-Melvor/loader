@@ -26,6 +26,7 @@ public enum Goal
     Times,        // until the action has been done N times
     Gold,         // until you have N GP (Most GP steps)
     Technique,    // until an Agility technique (Item) reaches level N
+    Observed,     // Astrology: until an observation (Item, an event) has been seen N times; it opens Opens
 }
 
 /// <summary>Most GP and Fastest XP: what the picked actions may use from the bank.</summary>
@@ -62,6 +63,14 @@ public sealed class Step
     public string Stance { get; set; } = "";
     /// <summary>Skills: a toolbelt set (its id) to put on when the step starts; "" = leave the toolbelt as it is.</summary>
     public string Belt { get; set; } = "";
+    /// <summary>Observed goal: the action the observation opens (Moonlit Stream for an Ameria observation).</summary>
+    public ActionRef? Opens { get; set; }
+    /// <summary>
+    /// Steps added together to reach one thing (a plan, or a locked step with what opens it) share a group: they stay
+    /// together and in order, and a run inside them starts from the group's first step. "" = not in a group.
+    /// </summary>
+    public string Group { get; set; } = "";
+    public string GroupName { get; set; } = "";
 
     // Progress, saved so a game restart picks up where it was.
     public bool Begun { get; set; }
@@ -80,6 +89,7 @@ public sealed class Step
     [JsonIgnore] public bool Waiting { get; set; }
     [JsonIgnore] public double RetryAt { get; set; }
     [JsonIgnore] public double BeltCheckAt { get; set; }
+    [JsonIgnore] public double ShutCheckAt { get; set; }
     [JsonIgnore] public double RefillWindowStart { get; set; }
     [JsonIgnore] public int Refills { get; set; }
     [JsonIgnore] public double LastRestart { get; set; }
@@ -133,12 +143,13 @@ public sealed class Step
         Goal.Times => $"{Amount:N0} time{(Amount == 1 ? "" : "s")}",
         Goal.Gold => $"until you have {Amount:N0} GP",
         Goal.Technique => $"until {ItemName} reaches level {Amount}",
+        Goal.Observed => $"until you observe {ItemName}" + (Opens != null ? $" (opens {Opens.Label})" : ""),
         _ => "",
     };
 
     public Step Copy() => new()
     {
-        Action = Action, Goal = Goal, Amount = Amount, Skill = Skill, SkillName = SkillName, Item = Item, ItemName = ItemName, Gear = Gear, Weapon = Weapon, Stance = Stance, Belt = Belt, SellOutput = SellOutput, Funding = Funding, UseRewardMode = UseRewardMode,
+        Action = Action, Goal = Goal, Amount = Amount, Skill = Skill, SkillName = SkillName, Item = Item, ItemName = ItemName, Opens = Opens, Group = Group, GroupName = GroupName, Gear = Gear, Weapon = Weapon, Stance = Stance, Belt = Belt, SellOutput = SellOutput, Funding = Funding, UseRewardMode = UseRewardMode,
     };
 
     public void Reset()
@@ -620,7 +631,47 @@ sealed class Queue
     public void Insert(int at, IEnumerable<Step> steps)
     {
         var list = steps.ToList();
-        Change(list.Count == 1 ? "add a step" : $"add {list.Count} steps", () => State.Steps.InsertRange(Math.Clamp(at, 0, State.Steps.Count), list));
+        Change(list.Count == 1 ? "add a step" : $"add {list.Count} steps", () => State.Steps.InsertRange(Snap(State.Steps, Math.Clamp(at, 0, State.Steps.Count), up: false), list));
+    }
+
+    /// <summary>Where a step can go: never between two steps of one group (it goes after the group, or before it).</summary>
+    public static int Snap(List<Step> steps, int at, bool up)
+    {
+        at = Math.Clamp(at, 0, steps.Count);
+        while (at > 0 && at < steps.Count && steps[at - 1].Group.Length > 0 && steps[at - 1].Group == steps[at].Group)
+            at += up ? -1 : 1;
+        return at;
+    }
+
+    /// <summary>The rows with every other step of their groups: a group moves, duplicates and starts as one.</summary>
+    public List<int> WithGroups(IEnumerable<int> rows)
+    {
+        var set = rows.Where(i => i >= 0 && i < State.Steps.Count).ToHashSet();
+        foreach (string g in set.Select(i => State.Steps[i].Group).Where(g => g.Length > 0).Distinct().ToList())
+            for (int j = 0; j < State.Steps.Count; j++)
+                if (State.Steps[j].Group == g) set.Add(j);
+        return set.OrderBy(i => i).ToList();
+    }
+
+    /// <summary>The steps of a group, in order.</summary>
+    public List<int> GroupRows(string group) =>
+        group.Length == 0 ? new() : Enumerable.Range(0, State.Steps.Count).Where(i => State.Steps[i].Group == group).ToList();
+
+    /// <summary>Takes steps out of their groups: they move and run on their own again.</summary>
+    public void Ungroup(IReadOnlyCollection<int> rows) => Change("ungroup steps", () =>
+    {
+        foreach (string g in rows.Where(i => i >= 0 && i < State.Steps.Count).Select(i => State.Steps[i].Group).Where(g => g.Length > 0).Distinct().ToList())
+            foreach (Step st in State.Steps.Where(x => x.Group == g)) { st.Group = ""; st.GroupName = ""; }
+    });
+
+    /// <summary>Makes the steps one group, named for what they reach.</summary>
+    public static List<Step> AsGroup(IEnumerable<Step> steps, string name)
+    {
+        var list = steps.ToList();
+        if (list.Count < 2) return list;
+        string id = Guid.NewGuid().ToString("N")[..8];
+        foreach (Step st in list) { st.Group = id; st.GroupName = name; }
+        return list;
     }
 
     public void Remove(int i) => Change("remove a step", () =>
@@ -647,13 +698,20 @@ sealed class Queue
     /// <summary>Copies of the steps (their settings, not their progress) right after the last of them. Returns the copies' places.</summary>
     public List<int> Duplicate(IReadOnlyCollection<int> rows)
     {
-        var picked = rows.Where(i => i >= 0 && i < State.Steps.Count).Distinct().OrderBy(i => i).ToList();
+        var picked = WithGroups(rows);
         var result = new List<int>();
         if (picked.Count == 0) return result;
         Change(picked.Count == 1 ? "duplicate a step" : $"duplicate {picked.Count} steps", () =>
         {
             int at = picked[^1] + 1;
-            State.Steps.InsertRange(at, picked.Select(i => State.Steps[i].Copy()));
+            var copies = picked.Select(i => State.Steps[i].Copy()).ToList();
+            // The copies are a group of their own.
+            foreach (string g in copies.Select(c => c.Group).Where(g => g.Length > 0).Distinct().ToList())
+            {
+                string id = Guid.NewGuid().ToString("N")[..8];
+                foreach (Step c in copies.Where(c => c.Group == g)) c.Group = id;
+            }
+            State.Steps.InsertRange(at, copies);
             result.AddRange(Enumerable.Range(at, picked.Count));
         });
         return result;
@@ -663,16 +721,16 @@ sealed class Queue
 
     /// <summary>Moves the steps (kept in their order) so the first lands at <paramref name="to"/> in the list without them.
     /// Returns where they ended up.</summary>
-    public List<int> MoveManyTo(IReadOnlyCollection<int> rows, int to)
+    public List<int> MoveManyTo(IReadOnlyCollection<int> rows, int to, bool up = false)
     {
-        var picked = rows.Where(i => i >= 0 && i < State.Steps.Count).Distinct().OrderBy(i => i).ToList();
+        var picked = WithGroups(rows);
         var result = new List<int>();
         if (picked.Count == 0) return result;
         Change(picked.Count == 1 ? "move a step" : $"move {picked.Count} steps", () =>
         {
             var steps = picked.Select(i => State.Steps[i]).ToList();
             foreach (int i in Enumerable.Reverse(picked)) State.Steps.RemoveAt(i);
-            int at = Math.Clamp(to, 0, State.Steps.Count);
+            int at = Snap(State.Steps, to, up);
             State.Steps.InsertRange(at, steps);
             result.AddRange(Enumerable.Range(at, steps.Count));
         });
@@ -682,12 +740,12 @@ sealed class Queue
     /// <summary>Up (-1) or down (+1) one place, as a block.</summary>
     public List<int> MoveMany(IReadOnlyCollection<int> rows, int by)
     {
-        var picked = rows.Where(i => i >= 0 && i < State.Steps.Count).OrderBy(i => i).ToList();
+        var picked = WithGroups(rows);
         if (picked.Count == 0) return picked;
         int first = picked[0];
         int to = Math.Clamp(first + by, 0, State.Steps.Count - picked.Count);
         if (to == first && picked[^1] - first == picked.Count - 1) return picked;
-        return MoveManyTo(picked, to);
+        return MoveManyTo(picked, to, up: by < 0);
     }
 
     public void MoveTo(int from, int to) => Change("move a step", () =>
@@ -713,6 +771,9 @@ sealed class Queue
     public void Start(int from = -1) => Edit(() =>
     {
         if (State.Steps.Count == 0) return;
+        // Inside a group: from its first step (steps already reached finish at once).
+        if (from > 0 && from < State.Steps.Count && State.Steps[from].Group is { Length: > 0 } g)
+            from = State.Steps.FindIndex(x => x.Group == g);
         for (int i = 0; i < State.Steps.Count; i++)
         {
             Step s = State.Steps[i];
@@ -807,6 +868,8 @@ sealed class Queue
                 }
             case Goal.Technique:
                 return $"level {Finesse.Technique(game, s.Item)?.Experience.Level ?? 0} / {s.Amount}";
+            case Goal.Observed:
+                return Observed(game, s) ? "observed" : "watching for it (random)";
             case Goal.Gold:
                 {
                     long gp = ShopSource.Gp(game);
@@ -832,6 +895,24 @@ sealed class Queue
             : eta < 48 * 60 ? $"  ~{eta / 60:0.#} h left" : $"  ~{eta / 1440:0.#} days left";
     }
 
+    /// <summary>
+    /// The observation the step waits for has been seen: the requirement it meets on the action it opens is met. If
+    /// that requirement can't be found any more (the game changed), there is nothing left to wait for.
+    /// </summary>
+    static bool Observed(Game game, Step s)
+    {
+        if (s.Opens == null) return true;
+        try
+        {
+            foreach (var g in Catalog.Groups(game, s.Opens))
+                foreach (var c in g.Conditions)
+                    if (c is GamesByMalcs.Melvor2.Entities.Astrology.Statistics.AstrologyEventStatisticCondition ae && ae.Event.Id == s.Item)
+                        return ae.IsMet;
+        }
+        catch { }
+        return true;
+    }
+
     bool Reached(Game game, Step s) => s.Goal switch
     {
         Goal.Level => Level(game, s.Skill) >= s.Amount,
@@ -841,6 +922,7 @@ sealed class Queue
         Goal.Times => s.Begun && Performed(s.CountKey) - s.StartTimes >= s.Amount,
         Goal.Gold => ShopSource.Gp(game) >= s.Amount,
         Goal.Technique => (Finesse.Technique(game, s.Item)?.Experience.Level ?? 0) >= s.Amount,
+        Goal.Observed => Observed(game, s),
         _ => false,
     };
 
@@ -1096,7 +1178,7 @@ sealed class Queue
             return true;
         }
 
-        if (!s.Begun && s.Goal is Goal.Level or Goal.BankCount or Goal.Gold or Goal.Technique && Reached(game, s))
+        if (!s.Begun && s.Goal is Goal.Level or Goal.BankCount or Goal.Gold or Goal.Technique or Goal.Observed && Reached(game, s))
             return Done(s, $"{s.Action.Label}: goal already met", "already met");
 
         bool switched = false;
@@ -1234,6 +1316,8 @@ sealed class Queue
                     s.BestCheckAt = 0;
                     if (Starter.BestFor(game, s.Action.Entity, s.Action.Target, s.Funding, s.UseRewardMode).Any(c => !s.FailedUntil.TryGetValue(c.Target, out double u) || now >= u)) return true;
                 }
+                // Locked for you: the game wouldn't let you start it by hand, so the step doesn't wait for it.
+                if (why.StartsWith("locked: ")) return Skip(s, $"{Label(s)}: not started, {why[8..]}");
                 // Cannot start (usually missing materials or a level). Wait and retry; give up after about 10 minutes,
                 // or after a minute when nothing else could use the time.
                 s.Tries++;
@@ -1259,6 +1343,18 @@ sealed class Queue
         }
 
         if (Reached(game, s)) return Done(s, $"{Label(s)}: done ({s.GoalText()})", "done");
+
+        // Never keep going an action the game wouldn't let you start (Course 0.14.2 and older could start locked ones).
+        if (now >= s.ShutCheckAt && !s.IsSell && !s.IsShop)
+        {
+            s.ShutCheckAt = now + 10;
+            string shut = Catalog.Shut(game, act);
+            if (shut.Length > 0)
+            {
+                Starter.Component(game, act)?.TryStop(true);
+                return Skip(s, $"{Label(s)}: stopped, {shut}");
+            }
+        }
 
         // The state text is not saved: after a game restart a step that is already going has none yet.
         if (s.State != "running" && Starter.IsRunning(game, act)) { s.State = "running"; return true; }

@@ -108,9 +108,16 @@ static class Starter
     /// <summary>Starts the action. Returns an empty string on success, or why it could not start.</summary>
     public static string Start(Game game, ActionRef r)
     {
-        if (IsRunning(game, r)) return "";
         ActionComponent? comp = Component(game, r);
         if (comp == null) return "that skill is not in this game version";
+        // Never past a lock: the game's calls below don't check requirements (its buttons do), so Course must.
+        string shut = Catalog.Shut(game, r);
+        if (shut.Length > 0)
+        {
+            if (IsRunning(game, r)) try { comp.TryStop(true); } catch { }
+            return "locked: " + shut;
+        }
+        if (IsRunning(game, r)) return "";
 
         try
         {

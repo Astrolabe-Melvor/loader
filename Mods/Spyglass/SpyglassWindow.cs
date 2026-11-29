@@ -32,7 +32,7 @@ sealed class SpyglassWindow
     string? _item;
     double _retry;
 
-    public SpyglassWindow(string folder, Action<string> log)
+    public SpyglassWindow(string folder, Action<string> log, bool tips = true, Action<bool>? setTips = null)
     {
         _folder = folder;
         _log = log;
@@ -62,6 +62,8 @@ sealed class SpyglassWindow
         _status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _status.CustomMinimumSize = new Vector2(280, 0);
         lbox.AddChild(_status);
+        lbox.AddChild(Kit.Check("Show how to get items in the game's tooltips", tips, setTips,
+            "Adds the first few ways to get an item under the game's own item tooltip, and the key that looks it up here."));
         cols.AddChild(left);
 
         // Right: the item.
@@ -106,7 +108,7 @@ sealed class SpyglassWindow
 
         _win.SetTour(
             new TourStep("Find an item", "Type part of a name; Enter picks the first match. The list below can show only what's in your bank, or what isn't.", () => _search),
-            new TourStep("Results", "Click an item to look it up.", () => _list),
+            new TourStep("Results", "Click an item to look it up. Or hover an item anywhere in the game (the bank, a shop, a drop list) and press the Spyglass key: it opens on that item.", () => _list),
             new TourStep("How to get it", "Every way to get the item: what a recipe takes, which monster or chest drops it, and the chance. Double-click an ingredient to look it up.", () => _sources),
             new TourStep("Used for", "What the item makes or buys, and what it is needed to unlock. Double-click a line to jump to that item; [b]Back[/b] returns.", () => _uses),
             new TourStep("Plan it", "Sends the item to Course's planner, which works out every step to get this many.", () => _plan),
@@ -114,6 +116,9 @@ sealed class SpyglassWindow
     }
 
     public void Toggle() => _win.Toggle();
+    public bool Visible => _win.Visible;
+    /// <summary>The item shown now (its id without the namespace), or null.</summary>
+    public string? Current => _item;
     public void SetKeyLabel(string key) => _win.CloseText = key.Length > 0 ? $"Close ({key})" : "Close";
 
     static Tree Table(string[] titles, int[] widths, int height)
@@ -167,11 +172,13 @@ sealed class SpyglassWindow
     public void Tick()
     {
         // While the data downloads, look again every second so the list fills in by itself.
-        if (!_win.Visible || _list.ItemCount > 0) return;
+        if (!_win.Visible || (_list.ItemCount > 0 && (_item == null || _detail.Visible))) return;
         double now = Time.GetTicksMsec() / 1000.0;
         if (now < _retry) return;
         _retry = now + 1;
         Fill();
+        // Opened on an item before the data was here: show it once it is.
+        if (_item != null && !_detail.Visible && Data() != null) Show(_item);
     }
 
     void Fill()
@@ -217,7 +224,7 @@ sealed class SpyglassWindow
     static string Amount(double? min, double? max) =>
         min == null ? "" : max == null || max == min ? $"{min:N0}" : $"{min:N0}-{max:N0}";
 
-    static string Chance(double? c)
+    internal static string Chance(double? c)
     {
         if (c == null) return "";
         if (c >= 1) return "always";
@@ -310,6 +317,14 @@ sealed class SpyglassWindow
     {
         _win.Open();
         string local = id.Contains(':') ? id[(id.LastIndexOf(':') + 1)..] : id;
+        // Its name in the search box, so the list shows it picked.
+        if (Data() is Lookup d && d.Items.TryGetValue(local, out Entry? e))
+        {
+            _search.Text = e.Name;
+            Fill();
+            for (int i = 0; i < _list.ItemCount; i++)
+                if (_list.GetItemMetadata(i).AsString() == local) { _list.Select(i); _list.EnsureCurrentIsVisible(); break; }
+        }
         Go(local);
     }
 }

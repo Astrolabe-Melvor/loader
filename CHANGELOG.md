@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.2
+- Course 0.14.3: Course never starts anything the game wouldn't let you start by hand. The game's own buttons check requirements but the calls Course used didn't, so a step could run a fishing spot, area or recipe you hadn't unlocked (Moonlit Stream at Fishing 7). Every step now checks the action's requirements (its recipe, place, area, path and constellation) before it starts and every 10 seconds while it runs; a locked step stops and says what it needs. (Issue #2)
+- Course 0.14.3: Plan an item, making food and self-funded steps plan what opens a locked action instead of skipping it or sending you there: the levels it needs, and for places found through Astrology, training Astrology and a new "study until you observe it" step (Moonlit Stream: train Fishing to 35 and Astrology to 25, study Ameria until you observe the stream, then fish). What can't be planned (quests) is left out, and the plan says why.
+- Course 0.14.3: Plan an item plans through locked ingredients: Moonlight Minnow trains Cooking, opens Moonlit Stream, catches the raw fish, then cooks it (it said "bring it yourself"). Where several ways make an item, the plan takes the quickest by the rates it has (your own with Astrolabe Tools running).
+- Course 0.14.3: Add a step never puts a locked action in the queue on its own. The button adds the steps that open it first ("Add with 3 steps that open it"), or stays off and says why when Course can't plan the way (a quest). Steps already before it count: a training step to the level opens it.
+- Course 0.14.3: steps added together (a plan, or a locked step with what opens it) are a group under one heading line: they move as one, nothing goes between them, Run from here inside starts at the group's first step, and the heading folds to one line. Amounts, goal and gear stay editable; right-click to ungroup. Groups travel in share codes. A lone step that is locked where it is shows "locked until step N" in gold with a right-click fix.
+- Spyglass 0.4.0: hover an item anywhere in the game (a bank slot, a shop, a drop list) and press the Spyglass key to open it; again, or away from items, to close. The game's item tooltips get a short "How to get it" list under them, with a box to turn it off. It only adds a small panel of its own that follows the tooltip, changes nothing in the game's tooltip, and runs only while one is showing. Thanks to luosky for the idea (#1).
+- Deckhand 0.3.2: the mill only switches to products you've unlocked.
+- Loader 0.5.2: no changes; released with the fixes above.
+
 ## 0.5.1
 - Loader 0.5.1: Report a bug's Preview shows the whole report as it will be copied (it only showed a character count). The log line no longer says "Windows user name".
 - All mods (Anchor 0.3.1, Beacon 0.5.1, Course 0.14.2, Deckhand 0.3.1, Hold 0.7.1, Logbook 0.4.1, Spyglass 0.3.1): windows no longer grow for nothing when a list refreshes (Check now in the Mods menu, opening a window); they measure once the change has settled. Hiding a part (Preview, Help) shrinks the window back. Clicking or double-clicking the corner no longer saves a size; only dragging it does.

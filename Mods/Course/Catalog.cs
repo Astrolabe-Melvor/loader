@@ -143,16 +143,86 @@ static class Catalog
     public static bool IsLocked(object key)
     {
         if (QuestOnly(key)) return true;
+        try { return Groups(new[] { key }).Any(g => !g.AreMet); }
+        catch { return false; }
+    }
+
+    static readonly string[] s_requirementProps = { "Requirements", "UnlockRequirements", "SecondaryRequirements", "DisplayRequirements" };
+
+    /// <summary>
+    /// Every requirement group on these objects and on what they belong to: the recipe, the place (a fishing spot's
+    /// location, a hunting area), the course. A constellation also needs its secondary requirements; anything whose
+    /// display requirements are unmet is hidden in the game, so that counts too.
+    /// </summary>
+    public static List<GamesByMalcs.Melvor2.Conditions.ConditionGroup> Groups(IEnumerable<object?> things)
+    {
+        var objects = new List<object>();
+        void Add(object? o) { if (o != null && !objects.Contains(o)) objects.Add(o); }
+        foreach (object? t in things)
+        {
+            if (t == null) continue;
+            Add(t);
+            foreach (string p in new[] { "Recipe", "Category", "Location", "Course" })
+                try { Add(t.GetType().GetProperty(p)?.GetValue(t)); } catch { }
+        }
+        var groups = new List<GamesByMalcs.Melvor2.Conditions.ConditionGroup>();
+        foreach (object o in objects)
+            foreach (string p in s_requirementProps)
+                try
+                {
+                    if (o.GetType().GetProperty(p)?.GetValue(o) is GamesByMalcs.Melvor2.Conditions.ConditionGroup g && g.Conditions.Count > 0 && !groups.Contains(g))
+                        groups.Add(g);
+                }
+                catch { }
+        return groups;
+    }
+
+    /// <summary>The requirement groups of an action as a step names it (the area and the monster for a fight, the course and path for agility).</summary>
+    public static List<GamesByMalcs.Melvor2.Conditions.ConditionGroup> Groups(Game game, ActionRef r)
+    {
+        SkillChoice? s = Skills(game).FirstOrDefault(x => x.Id == r.Entity);
+        ActionChoice? a = s?.Actions.FirstOrDefault(x => x.Ref.Target == r.Target && x.Ref.Area == r.Area)
+            ?? s?.Actions.FirstOrDefault(x => x.Ref.Target == r.Target);
+        if (a?.Key == null) return new();
+        object? data = DataOf(game, r);
+        object? path = null;
+        if (data is AgilityCourse course && r.Area.Length > 0)
+            try { path = course.Paths.FirstOrDefault(p => p.Id == r.Area); } catch { }
+        return Groups(new[] { a.Key, data, path });
+    }
+
+    /// <summary>
+    /// What still shuts the action for you, in the game's words ("" when it is open). Course never starts an action
+    /// while this says something: the game's own buttons don't let you either, and the mod must not get around them.
+    /// </summary>
+    public static string Shut(Game game, ActionRef r)
+    {
         try
         {
-            foreach (string p in new[] { "Requirements", "UnlockRequirements" })
-            {
-                object? req = key.GetType().GetProperty(p)?.GetValue(key);
-                if (req?.GetType().GetProperty("AreMet")?.GetValue(req) is bool met) return !met;
-            }
+            var unmet = Groups(game, r).Where(g => !g.AreMet).ToList();
+            if (unmet.Count == 0) return "";
+            var said = new List<string>();
+            foreach (var g in unmet)
+                foreach (var c in g.Conditions.Where(c => !c.IsMet))
+                {
+                    string d = Describe(c);
+                    if (d.Length > 0 && !said.Contains(d)) said.Add(d);
+                }
+            return said.Count > 0 ? "needs " + string.Join(", ", said) : "not unlocked yet";
         }
-        catch { }
-        return false;
+        catch (Exception e) { return "could not check its requirements (" + e.Message + ")"; }
+    }
+
+    /// <summary>A requirement as plain text: the game's own description without its icons and colours.</summary>
+    public static string Describe(GamesByMalcs.Melvor2.Conditions.Condition c)
+    {
+        try
+        {
+            string t = System.Text.RegularExpressions.Regex.Replace(c.GetDescription(false, false), @"\[img[^\]]*\].*?\[/img\]", "");
+            t = System.Text.RegularExpressions.Regex.Replace(t, @"\[[^\]]*\]", "");
+            return System.Text.RegularExpressions.Regex.Replace(t, @"\s+", " ").Trim();
+        }
+        catch { return ""; }
     }
 
     /// <summary>True when the game hides the action for now: its display requirements are not met, which for quest

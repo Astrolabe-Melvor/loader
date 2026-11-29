@@ -39,6 +39,9 @@ public sealed class Lookup
     }
     public static string State { get; private set; } = "not loaded";
 
+    /// <summary>The data if it is here already, without starting a download (for every item tooltip).</summary>
+    public static Lookup? Loaded => s_data;
+
     /// <summary>The data if ready; starts loading it otherwise.</summary>
     public static Lookup? Get(string folder, Action<string> log)
     {

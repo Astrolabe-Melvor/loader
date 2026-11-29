@@ -42,6 +42,9 @@ sealed partial class QueueWindow
     readonly SpinBox _amount;
     readonly SearchPicker _target;
     readonly Button _add, _cancelEdit;
+    // The step is locked: what opens it goes in first (null when it isn't locked, or what's earlier opens it).
+    List<Step>? _addOpens;
+    bool _addBlocked;
     readonly Label _now, _keep, _untilLabel, _summary;
     readonly HBoxContainer _goalRow;
     HBoxContainer _addRow = null!;
@@ -191,6 +194,8 @@ sealed partial class QueueWindow
         _where.AddItem("at the end of the list");
         _where.AddItem("after the selected step");
         _where.AddItem("at the top of the list");
+        // Where it goes decides what's before it, and so whether a locked step needs what opens it.
+        _where.ItemSelected += _ => UpdateSummary();
         _addRow = Kit.Row(_now, Kit.Spacer(), _where, _cancelEdit, _add);
         addBox.AddChild(_addRow);
 
@@ -291,7 +296,15 @@ sealed partial class QueueWindow
         // State grows with the window too (it holds the time left), so widening the window shows all of it.
         _table = MakeTable(new[] { "#", "Do", "Until", "State" }, new[] { 62, 280, 260, 340 }, 1, 230, expandCols: new[] { 1, 2, 3 }, ratios: new[] { 1, 4, 4, 3 });
         _table.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
-        _table.ItemSelected += () => _selected = _table.GetSelected()?.GetMetadata(0).AsInt32() ?? -1;
+        _table.ItemSelected += () =>
+        {
+            TreeItem? it = _table.GetSelected();
+            _selectedGroup = GroupOf(it);
+            _selected = _selectedGroup.Length > 0 ? _queue.GroupRows(_selectedGroup).FirstOrDefault(-1) : it?.GetMetadata(0).AsInt32() ?? -1;
+            if (_where.Selected == 1) UpdateSummary();   // "after the selected step" moved
+        };
+        // A group's arrow folds or opens it.
+        _table.ButtonClicked += (item, col, id, mouse) => { if (GroupOf(item) is { Length: > 0 } g) ToggleFold(g); };
         _table.ItemEdited += () =>
         {
             TreeItem? it = _table.GetEdited();
@@ -300,14 +313,20 @@ sealed partial class QueueWindow
             if (it.IsChecked(0)) _ticked.Add(i); else _ticked.Remove(i);
             UpdateTickHint();
         };
-        _table.ItemActivated += () => { int i = _table.GetSelected()?.GetMetadata(0).AsInt32() ?? -1; if (i >= 0) Edit(i); };
+        _table.ItemActivated += () =>
+        {
+            TreeItem? it = _table.GetSelected();
+            if (GroupOf(it) is { Length: > 0 } g) { ToggleFold(g); return; }   // double-click a group: fold or open it
+            int i = it?.GetMetadata(0).AsInt32() ?? -1;
+            if (i >= 0) Edit(i);
+        };
         _table.AllowRmbSelect = true;
         _table.ItemMouseSelected += (at, button) => { if (button == (long)MouseButton.Right) RowMenu(); };
         SetUpDragging();
         _win.Body.AddChild(_table);
 
         _win.Body.AddChild(Kit.Row(
-            WithTip(Kit.Btn("Edit", () => WithStep(Edit)), "Change the selected step (or double-click it)"),
+            WithTip(Kit.Btn("Edit", () => { if (_selectedGroup.Length == 0) WithStep(Edit); }), "Change the selected step (or double-click it)"),
             WithTip(Kit.Btn("Up", () => MoveRows(-1)), "Move the ticked steps (or the selected one) up one place"),
             WithTip(Kit.Btn("Down", () => MoveRows(1)), "Move the ticked steps (or the selected one) down one place"),
             WithTip(Kit.Btn("Remove", RemoveRows), "Remove the ticked steps (or the selected one)"),
@@ -564,6 +583,9 @@ sealed partial class QueueWindow
     {
         var list = new List<(Goal, string)>();
         if (a == null) return list;
+        // A planned "until you observe" step keeps its goal while edited (it can't be made by hand).
+        if (EditingStep is { Goal: Goal.Observed } obs && obs.Action.Target == a.Target)
+            list.Add((Goal.Observed, $"I observe {obs.ItemName}"));
         if (_do.IsSlayer)
         {
             list.Add((Goal.Times, "this many tasks are done"));
@@ -628,7 +650,7 @@ sealed partial class QueueWindow
         _goal.Visible = !sell && _goal.ItemCount > 0;
         _untilLabel.Text = sell ? "Sell" : "Until";
         _keep.Visible = sell;
-        _amount.Visible = sell || g != Goal.UntilStops;
+        _amount.Visible = sell || g is not (Goal.UntilStops or Goal.Observed);
         _target.Visible = sell || g is Goal.BankCount or Goal.MoreItems or Goal.Level;
         _amount.Prefix = g is Goal.Level or Goal.Technique && !sell ? "level" : "";
         _amount.Suffix = sell ? "" : g switch { Goal.Minutes => "min", Goal.Times => _do.IsSlayer ? "tasks" : "times", Goal.Gold => "GP", _ => "" };
@@ -760,7 +782,10 @@ sealed partial class QueueWindow
         if (_summary is null || _gearRow is null) return;   // still building the window
         Game? game = KitGame.Current;
         Step? s = game == null ? null : BuildStep();
+        _addOpens = null;
+        _addBlocked = false;
         _add.Disabled = s == null;
+        _add.Text = _editing >= 0 ? "Save changes" : "Add step";
         if (game == null) { _summary.Text = ""; return; }
         if (s == null)
         {
@@ -811,8 +836,31 @@ sealed partial class QueueWindow
                 text += s.Goal is Goal.BankCount or Goal.MoreItems
                     ? $". Turns {RewardModes.Name(rm)} off while it runs: it would use up what this step counts"
                     : $". Turns {RewardModes.Name(rm)} off while it runs (tick it above to keep it)";
-            if (_do.SelectedChoice?.LockedNow == true && !lockedByBeltOnly)
-                warn.Add("You cannot do this yet. The step will wait for it; put a step that trains the skill before it.");
+            // Locked for you: never queued without what opens it. Steps before it in the queue count (a training
+            // step to the level, a study step for the observation).
+            if (EditingStep is { Group.Length: > 0 } ge)
+                text += $". Part of \"{ge.GroupName}\": its action and place stay, so change its amounts, goal or gear";
+            else if (!s.IsBest && !s.IsSlayer && !lockedByBeltOnly && Catalog.Shut(game, s.Action).Length > 0)
+            {
+                int at = _editing >= 0 ? _editing : InsertAt();
+                string left = Opener.Uncovered(game, s.Action, _queue.State.Steps.Take(at));
+                if (left.Length > 0)
+                {
+                    List<Step>? open = Opener.Steps(game, s.Action);
+                    if (open is { Count: > 0 })
+                    {
+                        _addOpens = open;
+                        _add.Text = (_editing >= 0 ? "Save" : "Add") + $" with {open.Count} step{(open.Count == 1 ? "" : "s")} that open it";
+                        warn.Add($"Locked: {left}. It goes in after {string.Join(", ", open.Select(o => $"{Queue.Label(o)} {o.GoalText()}"))}.");
+                    }
+                    else
+                    {
+                        _addBlocked = true;
+                        _add.Disabled = true;
+                        warn.Add($"Locked: {left}. Course can't plan the way there (a quest, or an item you need), so it can't be added until it opens.");
+                    }
+                }
+            }
             if (s.Goal == Goal.Level && Queue.Level(game, s.Skill) >= s.Amount)
                 warn.Add($"{s.SkillName} is already level {Queue.Level(game, s.Skill)}, so this step would be skipped.");
             if (s.Goal == Goal.BankCount && Queue.BankCount(game, s.Item) >= s.Amount)
@@ -849,6 +897,8 @@ sealed partial class QueueWindow
         _summary.AddThemeColorOverride("font_color", warn.Count == 0 ? Kit.Good : Kit.Gold);
     }
 
+    Step? EditingStep => _editing >= 0 && _editing < _queue.State.Steps.Count ? _queue.State.Steps[_editing] : null;
+
     Step? BuildStep()
     {
         if (_do.IsSell)
@@ -880,6 +930,13 @@ sealed partial class QueueWindow
             if (s.Goal == Goal.Level) { s.Skill = t.Id; s.SkillName = t.Text; }
             else { s.Item = t.Id; s.ItemName = t.Text; }
         }
+        if (s.Goal == Goal.Observed && EditingStep is { } was)
+        {
+            s.Item = was.Item;
+            s.ItemName = was.ItemName;
+            s.Opens = was.Opens;
+            s.Amount = was.Amount;
+        }
         if (s.Goal == Goal.Technique)
         {
             if (_do.SelectedTech is not { } tech) return null;
@@ -891,19 +948,35 @@ sealed partial class QueueWindow
 
     void AddStep()
     {
+        // Check again against the queue as it is now: steps may have moved or finished since the line was written.
+        var shown = (_addOpens?.Count ?? 0, _addBlocked);
+        UpdateSummary();
+        if ((_addOpens?.Count ?? 0, _addBlocked) != shown) return;   // the button and the line now say what it will do
         Step? s = BuildStep();
-        if (s == null) return;
+        if (s == null || _addBlocked) return;
+        List<Step> opens = _addOpens?.Select(o => o.Copy()).ToList() ?? new();
         if (_editing >= 0 && _editing < _queue.State.Steps.Count)
         {
-            _selected = _editing;
             int at = _editing;
+            Step was = _queue.State.Steps[at];
+            if (was.Group.Length > 0)
+            {
+                // In a group the action and its place stay; amounts, goal and gear can change.
+                s.Action = was.Action;
+                s.Group = was.Group;
+                s.GroupName = was.GroupName;
+                opens.Clear();
+            }
+            else if (opens.Count > 0) Queue.AsGroup(opens.Append(s), $"{Queue.Label(s)}, {s.GoalText()}");
             StopEditing();
             _queue.Replace(at, s);
+            if (opens.Count > 0) _queue.Insert(at, opens);
+            _selected = at + opens.Count;
             return;
         }
         int to = InsertAt();
-        _selected = to;
-        _queue.Insert(to, new[] { s });
+        _queue.Insert(to, Queue.AsGroup(opens.Append(s), $"{Queue.Label(s)}, {s.GoalText()}"));
+        _selected = to + opens.Count;
         UpdateSummary();
     }
 
@@ -943,12 +1016,14 @@ sealed partial class QueueWindow
     int InsertAt(OptionButton? pick = null)
     {
         int n = _queue.State.Steps.Count;
-        return (pick ?? _where).Selected switch
+        int at = (pick ?? _where).Selected switch
         {
+            1 when _selectedGroup.Length > 0 => _queue.GroupRows(_selectedGroup).LastOrDefault(n - 1) + 1,
             1 when _selected >= 0 && _selected < n => _selected + 1,
             2 => 0,
             _ => n,
         };
+        return Queue.Snap(_queue.State.Steps, at, up: false);   // never inside a group
     }
 
     void StopEditing()
@@ -1024,6 +1099,16 @@ sealed partial class QueueWindow
             row.SetText(1, "(levels up first)");
             row.SetCustomColor(0, Kit.Link);
         }
+        foreach (Step watch in steps.Where(s => s.Goal == Goal.Observed))
+        {
+            TreeItem row = _planTable.CreateItem(root);
+            row.SetText(0, $"{++n}. {watch.Action.Label} until you observe {watch.ItemName}");
+            row.SetIcon(0, Kit.Icon(Catalog.ActionIcon(game, watch.Action)));
+            row.SetText(1, watch.Opens != null ? $"(opens {watch.Opens.Label})" : "");
+            row.SetText(3, "depends on luck");
+            row.SetTooltipText(0, "Observations come at random while you study the constellation. The step ends once you have seen it.");
+            row.SetCustomColor(0, Kit.Link);
+        }
         foreach (PlanLine l in _plan)
         {
             TreeItem row = _planTable.CreateItem(root);
@@ -1044,7 +1129,9 @@ sealed partial class QueueWindow
             string what = from != null ? $"From {from} (passive): {l.ItemName}"
                 : l.Drop && l.Action != null ? $"{++n}. {l.Action.Label} (drops it)"
                 : l.Rate == null ? $"Bring {l.ItemName} yourself" : $"{++n}. {l.Rate.Skill}: {l.Rate.Name}";
-            row.SetText(0, l.Rate != null && l.LevelNeeded > 0 ? $"{what}  (after training to {l.LevelNeeded})" : what);
+            row.SetText(0, l.Rate != null && l.Unlock is { Count: > 0 } ? $"{what}  (after opening it)"
+                : l.Rate != null && l.LevelNeeded > 0 ? $"{what}  (after training to {l.LevelNeeded})" : what);
+            if (l.Problem.Length > 0) row.SetTooltipText(0, l.Problem);
             if (l.Action != null) row.SetIcon(0, Kit.Icon(Catalog.ActionIcon(game, l.Action)));
             else if (l.Rate == null) row.SetIcon(0, Kit.Icon(Catalog.ItemIcon(game, l.Item)));
             row.SetText(1, $"{l.Target:N0} {l.ItemName}");
@@ -1058,7 +1145,9 @@ sealed partial class QueueWindow
         string mode = more ? $"To get {amount:N0} more" : $"To have {amount:N0}";
         _planTotal.Text = _plan.Count == 0
             ? "You already have enough."
-            : $"{mode}: {steps.Count} step{(steps.Count == 1 ? "" : "s")}, about {Duration(hours)} of actions" + (n > 0 && steps.Any(x => x.IsBest && x.Goal == Goal.Level) ? ", plus leveling first." : ".");
+            : $"{mode}: {steps.Count} step{(steps.Count == 1 ? "" : "s")}, about {Duration(hours)} of actions"
+              + (steps.Any(x => x.IsBest && x.Goal == Goal.Level) ? ", plus leveling first" : "")
+              + (steps.Any(x => x.Goal == Goal.Observed) ? ", plus Astrology until the observation shows up" : "") + ".";
         var key = new List<string>();
         if (passive) key.Add("Blue: comes from Farming, Ranching or the mill while you play; not a queue step.");
         if (bring) key.Add("Yellow: no action makes it, so bring it yourself.");
@@ -1080,7 +1169,8 @@ sealed partial class QueueWindow
         var steps = _planner.ToSteps(_plan);
         if (steps.Count == 0) return;
         int to = InsertAt(_planWhere);
-        _queue.Insert(to, steps);
+        string item = _planItem.Selected?.Text ?? "the item";
+        _queue.Insert(to, Queue.AsGroup(steps, (_planMode.Selected == 0 ? $"Get {(int)_planAmount.Value:N0} more " : $"Have {(int)_planAmount.Value:N0} ") + item));
         _selected = to + steps.Count - 1;
         _planNote.Text = $"Added {steps.Count} step{(steps.Count == 1 ? "" : "s")} to the queue.";
         _planNote.AddThemeColorOverride("font_color", Kit.Good);
@@ -1805,7 +1895,50 @@ sealed partial class QueueWindow
 
     // Ticked rows if any, else the selected one.
     List<int> Rows() => _ticked.Count > 0 ? _ticked.Where(i => i < _queue.State.Steps.Count).OrderBy(i => i).ToList()
+        : _selectedGroup.Length > 0 ? _queue.GroupRows(_selectedGroup)
         : _selected >= 0 && _selected < _queue.State.Steps.Count ? new List<int> { _selected } : new List<int>();
+
+    // ---- groups ----
+
+    string _selectedGroup = "";
+    readonly HashSet<string> _folded = new();
+
+    /// <summary>The group a list row heads ("" for a step row).</summary>
+    static string GroupOf(TreeItem? it) =>
+        it != null && it.GetMetadata(0).VariantType == Variant.Type.Nil && it.GetMetadata(1).VariantType == Variant.Type.String ? it.GetMetadata(1).AsString() : "";
+
+    void ToggleFold(string g)
+    {
+        if (!_folded.Remove(g)) _folded.Add(g);
+        Rebuild();
+    }
+
+    /// <summary>A group's heading row: its name, how far it is, and the arrow that folds it.</summary>
+    void GroupRow(TreeItem row, string g, Game? game, HashSet<Step> current)
+    {
+        var steps = _queue.State.Steps.Where(x => x.Group == g).ToList();
+        bool folded = _folded.Contains(g);
+        row.SetCellMode(0, TreeItem.TreeCellMode.String);
+        row.SetEditable(0, false);
+        row.SetText(0, "");
+        row.SetMetadata(0, default(Variant));
+        row.SetMetadata(1, g);
+        Texture2D arrow = _table.GetThemeIcon(folded ? "arrow_collapsed" : "arrow", "Tree");
+        if (row.GetButtonCount(0) == 0) row.AddButton(0, arrow, 0, false, "Fold or show its steps (or double-click the line)");
+        else row.SetButton(0, 0, arrow);
+        row.SetText(1, steps.FirstOrDefault()?.GroupName is { Length: > 0 } n ? n : "Steps added together");
+        row.SetCustomColor(1, Kit.Parchment);
+        row.SetTooltipText(1, "Steps added together to reach this. They stay together and in order: moving one moves them all, and Run from here inside them starts at the first. You can still edit amounts and gear, or right-click to ungroup.");
+        int done = steps.Count(x => x.Done && !x.PassedOver);
+        row.SetText(2, $"{steps.Count} steps, {done} done");
+        row.SetCustomColor(2, Kit.Dim);
+        Step? now = steps.FirstOrDefault(current.Contains);
+        string state = now != null ? $"step {_queue.State.Steps.IndexOf(now) + 1}: {StateText(game, now, true)}" : done == steps.Count ? "done" : "";
+        row.SetText(3, state);
+        row.SetTooltipText(3, state);
+        row.SetCustomColor(3, now != null ? StateColor(now) : Kit.Dim);
+        if (g == _selectedGroup) row.Select(0); else row.Deselect(0);
+    }
 
     void MoveRows(int by)
     {
@@ -1820,6 +1953,8 @@ sealed partial class QueueWindow
     {
         if (moved.Count == 0) return;
         _selected = moved[0];
+        string g = _queue.State.Steps[moved[0]].Group;
+        _selectedGroup = !ticked && g.Length > 0 && _queue.GroupRows(g).SequenceEqual(moved) ? g : "";
         _ticked = ticked ? moved.ToHashSet() : new();
         Rebuild();
     }
@@ -1838,7 +1973,7 @@ sealed partial class QueueWindow
         if (_selected < 0 || _selected >= _queue.State.Steps.Count) return;
         if (_ticked.Count > 0 && !_ticked.Contains(_selected)) _ticked.Clear();
         int n = Rows().Count;
-        string them = n > 1 ? $" ({n} ticked)" : "";
+        string them = n > 1 ? (_ticked.Count > 0 ? $" ({n} ticked)" : $" (all {n} steps)") : "";
         if (_rowMenu == null)
         {
             _rowMenu = new PopupMenu { Theme = Kit.Theme };
@@ -1852,19 +1987,36 @@ sealed partial class QueueWindow
                     case 3: AfterMove(_queue.MoveManyTo(Rows(), 0), _ticked.Count > 0); break;
                     case 4: { var r = Rows(); AfterMove(_queue.MoveManyTo(r, _queue.State.Steps.Count - r.Count), _ticked.Count > 0); break; }
                     case 5: RemoveRows(); break;
+                    case 6: WithStep(MoveAfterOpeners); break;
+                    case 7: WithStep(AddOpeners); break;
+                    case 8: _queue.Ungroup(Rows()); _selectedGroup = ""; break;
+                    case 9: if (_queue.State.Steps[_selected].Group is { Length: > 0 } fg) ToggleFold(fg); break;
                 }
             };
             _table.AddChild(_rowMenu);
         }
         _rowMenu.Clear();
         _rowMenu.AddItem("Edit", 0);
-        _rowMenu.SetItemDisabled(0, n > 1);
+        _rowMenu.SetItemDisabled(0, n > 1 || _selectedGroup.Length > 0);
         _rowMenu.AddItem("Duplicate" + them, 1);
         _rowMenu.AddItem("Run from here", 2);
         _rowMenu.SetItemDisabled(_rowMenu.GetItemIndex(2), n > 1);
         _rowMenu.AddSeparator();
         _rowMenu.AddItem("Move to the top" + them, 3);
         _rowMenu.AddItem("Move to the bottom" + them, 4);
+        string grp = _queue.State.Steps[_selected].Group;
+        if (grp.Length > 0)
+        {
+            _rowMenu.AddSeparator();
+            _rowMenu.AddItem(_folded.Contains(grp) ? "Show the group's steps" : "Fold the group", 9);
+            _rowMenu.AddItem("Ungroup (the steps move on their own again)", 8);
+        }
+        if (n == 1 && _outOfOrder.TryGetValue(_queue.State.Steps[_selected], out var lk))
+        {
+            _rowMenu.AddSeparator();
+            if (lk.After >= 0) _rowMenu.AddItem($"Move after step {lk.After + 1}, which opens it", 6);
+            else if (lk.CanOpen) _rowMenu.AddItem("Put what opens it before it", 7);
+        }
         _rowMenu.AddSeparator();
         _rowMenu.AddItem("Remove" + them, 5);
         _rowMenu.Position = (Vector2I)(_table.GetScreenTransform() * _table.GetLocalMousePosition());
@@ -1901,11 +2053,17 @@ sealed partial class QueueWindow
             Callable.From((Vector2 at) =>
             {
                 TreeItem? item = _table.GetItemAtPosition(at);
-                if (item == null || item.GetMetadata(0).VariantType == Variant.Type.Nil) return default(Variant);
-                int i = item.GetMetadata(0).AsInt32();
-                // A ticked row drags every ticked row with it.
-                int[] rows = _ticked.Contains(i) ? _ticked.OrderBy(x => x).ToArray() : new[] { i };
-                _table.SetDragPreview(Kit.Label(rows.Length > 1 ? $"{rows.Length} steps" : item.GetText(1), Kit.Text));
+                if (item == null) return default(Variant);
+                string g = GroupOf(item);
+                if (g.Length == 0 && item.GetMetadata(0).VariantType == Variant.Type.Nil) return default(Variant);
+                int i = g.Length > 0 ? -1 : item.GetMetadata(0).AsInt32();
+                // A ticked row drags every ticked row with it; a step in a group, or its heading, drags the group.
+                IEnumerable<int> picked = g.Length > 0 ? _queue.GroupRows(g) : _ticked.Contains(i) ? _ticked : new[] { i };
+                int[] rows = _queue.WithGroups(picked).ToArray();
+                if (rows.Length == 0) return default(Variant);
+                string group = _queue.State.Steps[rows[0]].Group;
+                _table.SetDragPreview(Kit.Label(group.Length > 0 && rows.All(r => _queue.State.Steps[r].Group == group) ? _queue.State.Steps[rows[0]].GroupName
+                    : rows.Length > 1 ? $"{rows.Length} steps" : item.GetText(1).Trim(), Kit.Text));
                 _table.DropModeFlags = (int)Tree.DropModeFlagsEnum.Inbetween;
                 return Variant.From(rows);
             }),
@@ -1916,14 +2074,74 @@ sealed partial class QueueWindow
                 int[] rows = data.AsInt32Array();
                 if (rows.Length == 0) return;
                 TreeItem? item = _table.GetItemAtPosition(at);
-                // Where the drop lands in the list, then without the moved rows above it.
+                // Where the drop lands in the list (below the last row: the end), then without the moved rows above it.
                 int to = _queue.State.Steps.Count;
-                if (item != null && item.GetMetadata(0).VariantType != Variant.Type.Nil)
-                    to = item.GetMetadata(0).AsInt32() + (_table.GetDropSectionAtPosition(at) > 0 ? 1 : 0);
+                bool below = _table.GetDropSectionAtPosition(at) > 0;
+                if (item != null && GroupOf(item) is { Length: > 0 } dg)
+                {
+                    var gr = _queue.GroupRows(dg);
+                    if (gr.Count > 0) to = below ? gr[^1] + 1 : gr[0];
+                }
+                else if (item != null && item.GetMetadata(0).VariantType != Variant.Type.Nil)
+                    to = item.GetMetadata(0).AsInt32() + (below ? 1 : 0);
+                bool up = to < rows[0];
                 to -= rows.Count(r => r < to);
-                bool ticked = rows.Length > 1 || _ticked.Contains(rows[0]);
-                AfterMove(_queue.MoveManyTo(rows, to), ticked);
+                bool ticked = _ticked.Count > 0 && rows.All(_ticked.Contains);
+                AfterMove(_queue.MoveManyTo(rows, to, up), ticked);
             }));
+    }
+
+    // Steps whose action is locked with nothing before them that opens it: the queue would skip them where they are.
+    // After: the step that, once run, opens it (to move it below), or -1. CanOpen: Course can plan what opens it.
+    readonly Dictionary<Step, (string Left, int After, bool CanOpen)> _outOfOrder = new();
+    double _orderAt;
+
+    void CheckOrder(Game? game)
+    {
+        _outOfOrder.Clear();
+        _orderAt = Time.GetTicksMsec() / 1000.0 + 5;
+        if (game == null) return;
+        var steps = _queue.State.Steps;
+        for (int i = 0; i < steps.Count; i++)
+        {
+            Step s = steps[i];
+            if (s.Done || s.PassedOver || s.IsBest || s.IsSlayer || s.IsSell || s.IsShop) continue;
+            if (Catalog.Shut(game, s.Action).Length == 0) continue;
+            string left = Opener.Uncovered(game, s.Action, steps.Take(i));
+            if (left.Length == 0) continue;
+            int after = -1;
+            for (int j = i + 1; j < steps.Count && after < 0; j++)
+                if (Opener.Uncovered(game, s.Action, steps.Take(j + 1).Where(x => x != s)).Length == 0) after = j;
+            _outOfOrder[s] = (left, after, after < 0 && Opener.Steps(game, s.Action) is { Count: > 0 });
+        }
+    }
+
+    /// <summary>Moves a locked step to just after the step that opens it.</summary>
+    void MoveAfterOpeners(int i)
+    {
+        if (!_outOfOrder.TryGetValue(_queue.State.Steps[i], out var lk) || lk.After < 0) return;
+        // Taken out first, the opener moves up one: its old index is the place right after it.
+        AfterMove(_queue.MoveManyTo(new[] { i }, lk.After), false);
+    }
+
+    /// <summary>Puts the steps that open a locked step right before it.</summary>
+    void AddOpeners(int i)
+    {
+        Game? game = KitGame.Current;
+        if (game == null) return;
+        Step step = _queue.State.Steps[i];
+        List<Step>? open = Opener.Steps(game, step.Action);
+        if (open is not { Count: > 0 }) return;
+        if (step.Group.Length > 0) foreach (Step o in open) { o.Group = step.Group; o.GroupName = step.GroupName; }
+        else
+        {
+            Step grouped = step.Copy();
+            Queue.AsGroup(open.Append(grouped), $"{Queue.Label(step)}, {step.GoalText()}");
+            _queue.Replace(i, grouped);
+        }
+        _queue.Insert(i, open);
+        _selected = i + open.Count;
+        Rebuild();
     }
 
     void Rebuild()
@@ -1945,13 +2163,27 @@ sealed partial class QueueWindow
         if (_tab == 2 && _panels[2].Visible) RefreshCurrent();
 
         // Rows are updated in place (Kit.Rows), so the list keeps its scroll position while the queue runs.
-        TreeItem[] rows = Kit.Rows(_table, Math.Max(1, st.Steps.Count));
-        Game? game = KitGame.Current;
-        var current = new HashSet<Step>(st.Running ? _queue.CurrentSteps() : Enumerable.Empty<Step>());
+        // A group gets a heading row above its steps; folded, only the heading shows.
+        var shown = new List<(int Step, string Group)>();
         for (int i = 0; i < st.Steps.Count; i++)
         {
+            string g = st.Steps[i].Group;
+            if (g.Length > 0 && (i == 0 || st.Steps[i - 1].Group != g)) shown.Add((-1, g));
+            if (g.Length == 0 || !_folded.Contains(g)) shown.Add((i, ""));
+        }
+        if (_selectedGroup.Length > 0 && !st.Steps.Any(x => x.Group == _selectedGroup)) _selectedGroup = "";
+        TreeItem[] rows = Kit.Rows(_table, Math.Max(1, shown.Count));
+        Game? game = KitGame.Current;
+        CheckOrder(game);
+        var current = new HashSet<Step>(st.Running ? _queue.CurrentSteps() : Enumerable.Empty<Step>());
+        for (int d = 0; d < shown.Count; d++)
+        {
+            TreeItem row = rows[d];
+            while (row.GetButtonCount(0) > 0) row.EraseButton(0, 0);
+            row.SetMetadata(1, default(Variant));
+            if (shown[d].Step < 0) { GroupRow(row, shown[d].Group, game, current); continue; }
+            int i = shown[d].Step;
             Step s = st.Steps[i];
-            TreeItem row = rows[i];
             row.SetMetadata(0, i);
             row.SetCellMode(0, TreeItem.TreeCellMode.Check);
             row.SetEditable(0, true);
@@ -1963,26 +2195,29 @@ sealed partial class QueueWindow
                 row.SetIcon(1, Kit.Icon(icon));
             }
             string extra = DoExtra(game, s);
-            row.SetText(1, Queue.Label(s) + extra);
+            string indent = s.Group.Length > 0 ? "      " : "";
+            row.SetText(1, indent + Queue.Label(s) + extra);
             if (extra.Length > 0) row.SetTooltipText(1, "Set up when this step starts:" + extra.TrimStart(','));
             row.SetText(2, s.GoalText());
             string state = StateText(game, s, current.Contains(s));
             row.SetText(3, state);
-            row.SetTooltipText(3, state);
+            row.SetTooltipText(3, StateTip(s, state));
             row.SetCustomColor(0, Kit.Dim);
             row.SetCustomColor(3, StateColor(s));
             if (s.Done) { row.SetCustomColor(1, Kit.Dim); row.SetCustomColor(2, Kit.Dim); }
             if (current.Contains(s)) for (int col = 0; col < 4; col++) row.SetCustomBgColor(col, s_currentRow);
-            if (i == _selected) row.Select(0); else row.Deselect(0);
+            if (i == _selected && _selectedGroup.Length == 0) row.Select(0); else row.Deselect(0);
         }
         _ticked.RemoveWhere(i => i >= st.Steps.Count);
         UpdateTickHint();
         if (st.Steps.Count == 0)
         {
             TreeItem hint = rows[0];
+            while (hint.GetButtonCount(0) > 0) hint.EraseButton(0, 0);
             hint.SetCellMode(0, TreeItem.TreeCellMode.String);
             hint.SetEditable(0, false);
             hint.SetMetadata(0, default(Variant));
+            hint.SetMetadata(1, default(Variant));
             for (int col = 0; col < 4; col++) hint.SetText(col, "");
             hint.SetText(1, game == null ? "Load a character to pick actions." : "No steps yet. Add a step or plan an item above.");
             hint.SetCustomColor(1, Kit.Dim);
@@ -2057,12 +2292,23 @@ sealed partial class QueueWindow
 
     string StateText(Game? game, Step s, bool current)
     {
+        if (!current && !s.Done && _outOfOrder.TryGetValue(s, out var lk))
+            return lk.After >= 0 ? $"locked until step {lk.After + 1}" : "locked, nothing before it opens it";
         string progress = _queue.Progress(game, s);
         string state = s.PassedOver ? (s.PassedAfterStart ? "stopped early (queue started below)" : "not run (queue started below)") : s.State.Length > 0 ? s.State : s.Done ? "done" : current ? "starting" : "";
         return state.Length == 0 ? progress : progress.Length == 0 ? state : $"{state}  {progress}";
     }
 
-    static Color StateColor(Step s) =>
+    string StateTip(Step s, string state) =>
+        !s.Done && _outOfOrder.TryGetValue(s, out var lk) && state.StartsWith("locked")
+            ? $"Needs {lk.Left}. " + (lk.After >= 0
+                ? $"Step {lk.After + 1} opens it, so as it stands the queue would skip this step. Right-click it and pick Move after step {lk.After + 1}, or drag it below."
+                : lk.CanOpen ? "Nothing before it opens it, so the queue would skip it. Right-click it and pick Put what opens it before it."
+                : "Course can't plan what opens it (a quest, or an item you need), so the queue will skip it until it opens.")
+            : state;
+
+    Color StateColor(Step s) =>
+        !s.Done && !s.State.StartsWith("running") && _outOfOrder.ContainsKey(s) ? Kit.Gold :
         s.State.StartsWith("running") ? Kit.Good : s.State.StartsWith("waiting") ? Kit.Gold : s.State == "skipped" ? Kit.Bad : s.Done ? Kit.Dim : Kit.Text;
 
     void UpdateStatus()
@@ -2071,6 +2317,9 @@ sealed partial class QueueWindow
         int done = st.Steps.Count(x => x.Done && !x.PassedOver);
         _status.Text = st.Running ? $"{done}/{st.Steps.Count} done. {_queue.Status}"
             : st.Steps.Count == 0 ? "Add steps, then Start." : _queue.Status;
+        int locked = _outOfOrder.Count(kv => !kv.Key.Done);
+        if (locked > 0)
+            _status.Text += (_status.Text.Length > 0 ? "  " : "") + $"{locked} step{(locked == 1 ? " is" : "s are")} locked where {(locked == 1 ? "it is" : "they are")} (gold): right-click to fix.";
         _idleNote.Text = st.Idle == null ? "None set: when the queue waits or ends, your character keeps doing whatever it was doing." : "";
         _idleNote.Visible = st.Idle == null;
     }
@@ -2089,19 +2338,21 @@ sealed partial class QueueWindow
         if (game != null && _do.IsEmpty) { OnOpened(); return; }   // a character was loaded while the window was open
         if (_tab == 1 && _panels[1].Visible && _planItem.SelectedId == null && PlanData.Loaded != null) FillPlanItems();
 
+        if (now >= _orderAt) CheckOrder(game);   // levels and unlocks change while you play
         TreeItem? row = _table.GetRoot()?.GetFirstChild();
         var current = new HashSet<Step>(_queue.State.Running ? _queue.CurrentSteps() : Enumerable.Empty<Step>());
         while (row != null)
         {
             Variant meta = row.GetMetadata(0);
             int i = meta.VariantType == Variant.Type.Nil ? -1 : meta.AsInt32();
-            if (i >= 0 && i < _queue.State.Steps.Count)
+            if (GroupOf(row) is { Length: > 0 } g) GroupRow(row, g, game, current);
+            else if (i >= 0 && i < _queue.State.Steps.Count)
             {
                 Step s = _queue.State.Steps[i];
-                row.SetText(1, Queue.Label(s) + DoExtra(game, s));
+                row.SetText(1, (s.Group.Length > 0 ? "      " : "") + Queue.Label(s) + DoExtra(game, s));
                 string state = StateText(game, s, current.Contains(s));
                 row.SetText(3, state);
-                row.SetTooltipText(3, state);
+                row.SetTooltipText(3, StateTip(s, state));
                 row.SetCustomColor(3, StateColor(s));
             }
             row = row.GetNext();

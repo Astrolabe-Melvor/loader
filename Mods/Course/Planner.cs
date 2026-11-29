@@ -7,6 +7,8 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using GamesByMalcs.Melvor2;
 using GamesByMalcs.Melvor2.Components.Experience;
+using GamesByMalcs.Melvor2.Components.Toolbelt.Conditions;
+using GamesByMalcs.Melvor2.Conditions;
 using GamesByMalcs.Melvor2.Entities;
 
 namespace Astrolabe.Course;
@@ -127,6 +129,7 @@ sealed class PlanLine
     public PlanData.Rate? Rate;      // null: no action makes it (bring it yourself)
     public ActionRef? Action;
     public int LevelNeeded;          // above your level: level up first
+    public List<Step>? Unlock;       // the action isn't open yet: these steps open it (levels, an Astrology observation)
     public string Problem = "";      // why this line can't run as is
     public bool Drop;                // no skill makes it: a monster drops it (Action is that fight)
     public string Shop = "";         // no skill makes it: bought from the shop (purchase id)
@@ -171,6 +174,47 @@ sealed class Planner
 
     int Level(string skill) => _levels.TryGetValue(skill, out int l) ? l : 1;
 
+    readonly Dictionary<string, bool> _closed = new();
+
+    /// <summary>
+    /// The rate's action is shut for a reason the plan can't train past: a place not discovered yet (Moonlit Stream
+    /// needs an Astrology observation), a quest, another skill's level, a toolbelt item the bank doesn't have. Its own
+    /// skill's level doesn't count: the plan adds a "train to level N" step for that.
+    /// </summary>
+    bool Closed(PlanData.Rate r)
+    {
+        if (_closed.TryGetValue(r.Id, out bool c)) return c;
+        ActionChoice? a = ChoiceOf(r);
+        return _closed[r.Id] = a?.Key != null && ClosedBeyondLevel(a, r.Skill);
+    }
+
+    bool ClosedBeyondLevel(ActionChoice a, string skill)
+    {
+        try
+        {
+            foreach (ConditionGroup g in Catalog.Groups(_game, a.Ref))
+                foreach (List<Condition> run in Opener.Runs(g))
+                {
+                    if (run.Any(c => c.IsMet)) continue;
+                    // Its own skill's level is trained by the plan; a toolbelt item the bank has is put on by the step.
+                    if (run.Any(c => c is LevelCondition lc && Local(lc.Component.Entity.Id) == skill)) continue;
+                    if (run.Any(c => c is ToolbeltItemEquippedCondition t && Queue.BankCount(_game, t.Item.Id) > 0)) continue;
+                    return true;
+                }
+        }
+        catch { return true; }
+        return false;
+    }
+
+    readonly Dictionary<string, List<Step>?> _opens = new();
+
+    /// <summary>The steps that open the rate's action (see <see cref="Opener"/>), or null when that can't be planned.</summary>
+    List<Step>? Unlock(PlanData.Rate r)
+    {
+        if (_opens.TryGetValue(r.Id, out var hit)) return hit;
+        return _opens[r.Id] = ToAction(r) is ActionRef a ? Opener.Steps(_game, a) : null;
+    }
+
     int Bank(string item)
     {
         if (_bank.TryGetValue(item, out int n)) return n;
@@ -190,6 +234,9 @@ sealed class Planner
             foreach (var r in _data.Rates)
             {
                 if (!anyLevel && r.Level > Level(r.Skill)) continue;
+                // Shut actions count only at "any level", and only when the plan can open them (Moonlight Minnow
+                // is cooked from fish caught at a spot found through Astrology).
+                if (Closed(r) && (!anyLevel || Unlock(r) == null)) continue;
                 double ic = InCost(r.In);
                 if (double.IsInfinity(ic)) continue;
                 foreach (var (item, perHour) in r.Out)
@@ -291,6 +338,7 @@ sealed class Planner
             foreach (var r in _data.Rates)
             {
                 if (!anyLevel && r.Level > Level(r.Skill)) continue;
+                if (Closed(r)) continue;
                 double o = r.Out.FirstOrDefault(x => x.Item == item).PerHour;
                 if (o <= 0) continue;
                 double ic = r.In.Sum(x => x.PerHour * UnitCost(x.Item));
@@ -351,12 +399,31 @@ sealed class Planner
             return;
         }
 
+        // Only actions you haven't opened yet make it: open the one that makes it fastest (the unlock steps first).
+        List<Step>? unlock = null;
+        if (best == null)
+            foreach (var r in _data.Rates)
+            {
+                double o = r.Out.FirstOrDefault(x => x.Item == item).PerHour;
+                if (o <= 0 || !Closed(r)) continue;
+                double ic = r.In.Sum(x => x.PerHour * UnitCost(x.Item));
+                double h = need * (1 + ic) / o;
+                if (h >= bestH || Unlock(r) is not { } way) continue;
+                best = r; bestH = h; bestOut = o; unlock = way;
+            }
+
         if (best == null && Catalog.MonsterFor(_game, item) is ActionChoice monster)
         {
             // No skill makes it, but a monster drops it: fight that monster until the bank holds enough.
             line.Drop = true;
             line.Action ??= monster.Ref;
             if (monster.LockedNow) line.Problem = "that monster is locked for you now";
+            if (!order.Contains(item)) order.Add(item);
+            return;
+        }
+        if (best == null && _data.Rates.FirstOrDefault(r => r.Out.Any(x => x.Item == item && x.PerHour > 0) && Closed(r)) is { } shut)
+        {
+            line.Problem = $"only {shut.Name} makes this, and it isn't open for you yet";
             if (!order.Contains(item)) order.Add(item);
             return;
         }
@@ -367,6 +434,7 @@ sealed class Planner
             return;
         }
         line.Rate = best;
+        if (unlock != null) line.Unlock = unlock;
         line.Hours += need / bestOut;
         line.Action ??= ToAction(best);
         if (best.Level > Level(best.Skill)) { line.LevelNeeded = best.Level; line.Problem = $"needs {best.Skill} level {best.Level}"; }
@@ -379,7 +447,9 @@ sealed class Planner
         order.Add(item);   // after its ingredients
     }
 
-    public ActionRef? ToAction(PlanData.Rate r)
+    public ActionRef? ToAction(PlanData.Rate r) => ChoiceOf(r)?.Ref;
+
+    ActionChoice? ChoiceOf(PlanData.Rate r)
     {
         string local = r.Id.Contains(':') ? r.Id[(r.Id.IndexOf(':') + 1)..] : r.Id;
         // Most rates are "Skill:Action". Agility runs are "Agility:Course:Path": match the path, then the course.
@@ -389,7 +459,7 @@ sealed class Planner
             if (Local(s.Id) != r.Skill && s.Name != r.Skill) continue;
             ActionChoice? a = s.Actions.FirstOrDefault(x => Local(x.Ref.Target) == local);
             foreach (string p in parts) a ??= s.Actions.FirstOrDefault(x => Local(x.Ref.Target) == p);
-            if (a != null) return a.Ref;
+            if (a != null) return a;
         }
         return null;
     }
@@ -415,6 +485,16 @@ sealed class Planner
                 steps.Add(new Step { Action = l.Action, Goal = Goal.BankCount, Amount = l.Target, Item = FullId(l), ItemName = l.ItemName });
                 continue;
             }
+            foreach (Step u in l.Unlock ?? new List<Step>())
+            {
+                if (u.IsBest && u.Goal == Goal.Level)
+                {
+                    string key = Local(u.Action.Entity);
+                    if (trained.TryGetValue(key, out Step? t)) t.Amount = Math.Max(t.Amount, u.Amount);
+                    else { Step c = u.Copy(); trained[key] = c; steps.Add(c); }
+                }
+                else if (!steps.Any(x => x.Goal == Goal.Observed && x.Item == u.Item)) steps.Add(u.Copy());
+            }
             if (l.LevelNeeded > 0 && l.Rate != null)
             {
                 if (trained.TryGetValue(l.Rate.Skill, out Step? t)) t.Amount = Math.Max(t.Amount, l.LevelNeeded);
@@ -432,17 +512,7 @@ sealed class Planner
     }
 
     /// <summary>A "train this skill the fastest way until level N" step.</summary>
-    public Step? TrainStep(string skillName, int level)
-    {
-        SkillChoice? skill = Catalog.Skills(_game).FirstOrDefault(s => Local(s.Id) == skillName || s.Name == skillName);
-        if (skill == null) return null;
-        GameEntity? leveled = _game.LeveledEntities.OfType<GameEntity>().FirstOrDefault(e => e.Id == skill.Id);
-        return new Step
-        {
-            Action = new ActionRef { Entity = skill.Id, Target = Starter.BestTarget, Label = $"Train {skill.Name}" },
-            Goal = Goal.Level, Amount = level, Skill = leveled?.Id ?? skill.Id, SkillName = skill.Name,
-        };
-    }
+    public Step? TrainStep(string skillName, int level) => Opener.Train(_game, skillName, level);
 
     public static string FullIdOf(PlanLine l) => FullId(l);
     static string FullId(PlanLine l) => s_fullIds.TryGetValue(l.Item, out string? f) ? f : l.Item;
