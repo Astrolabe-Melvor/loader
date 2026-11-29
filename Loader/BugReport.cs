@@ -20,6 +20,8 @@ static class BugReport
     static TextEdit s_what = null!;
     static CheckBox s_log = null!;
     static Label s_note = null!;
+    static TextEdit s_preview = null!;
+    static Button s_previewBtn = null!;
 
     public static void Open(string mod = "")
     {
@@ -33,6 +35,7 @@ static class BugReport
             pick = Enumerable.Range(0, s_mod.ItemCount).FirstOrDefault(i => s_mod.GetItemText(i) == bad.Name);
         s_mod.Select(pick);
         s_note.Text = "";
+        if (s_preview.Visible) ShowPreview();
         s_win!.Open();
     }
 
@@ -50,22 +53,58 @@ static class BugReport
         };
         s_win.Body.AddChild(s_what);
 
-        s_log = new CheckBox { Text = $"Include the end of the log ({LogLines} lines). Your Windows user name is taken out.", ButtonPressed = true };
+        s_log = new CheckBox { Text = $"Include the end of the log ({LogLines} lines). Your user name and home folder are taken out.", ButtonPressed = true };
         s_win.Body.AddChild(s_log);
 
         Button issue = Kit.Btn("Copy and open a GitHub issue", OpenIssue, action: true);
         issue.TooltipText = "Copies the report, then opens a new issue on GitHub. Paste it into the description (Ctrl+V). Needs a free GitHub account.";
         Button copy = Kit.Btn("Copy report", () => { DisplayServer.ClipboardSet(Build(true)); s_note.Text = "Copied. Paste it wherever you're reporting (Discord, GitHub)."; });
         Button save = Kit.Btn("Save to file", Save);
-        save.TooltipText = "Writes it to mods\\bug-reports\\ and opens that folder.";
-        Button preview = Kit.Btn("Preview", () => { s_note.Text = Build(false).Length + " characters. Copy it to see everything."; });
-        s_win.Body.AddChild(Kit.Row(issue, copy, save, Kit.Spacer(), preview));
+        save.TooltipText = "Writes it to the bug-reports folder inside mods and opens that folder.";
+        s_previewBtn = Kit.Btn("Preview", TogglePreview);
+        s_previewBtn.TooltipText = "Shows the whole report as it will be copied, log included.";
+        s_win.Body.AddChild(Kit.Row(issue, copy, save, Kit.Spacer(), s_previewBtn));
+
+        // The report exactly as Copy gives it; follows the mod, the log box and your text (once you click out of it) while shown.
+        s_preview = new TextEdit
+        {
+            Editable = false,
+            Visible = false,
+            CustomMinimumSize = new Vector2(580, 240),
+            WrapMode = TextEdit.LineWrappingMode.Boundary,
+        };
+        s_win.Body.AddChild(s_preview);
+        s_what.FocusExited += () => { if (s_preview.Visible) ShowPreview(); };
+        s_log.Toggled += _ => { if (s_preview.Visible) ShowPreview(); };
+        s_mod.ItemSelected += _ => { if (s_preview.Visible) ShowPreview(); };
 
         s_note = Kit.Label("", Kit.Good, 13);
         s_note.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         s_note.CustomMinimumSize = new Vector2(580, 0);
         s_win.Body.AddChild(s_note);
         s_win.CloseText = "Close";
+    }
+
+    static void TogglePreview()
+    {
+        if (s_preview.Visible)
+        {
+            s_preview.Visible = false;
+            s_previewBtn.Text = "Preview";
+            s_win!.SetPage("");   // back to the size without it (or the size you dragged it to)
+            return;
+        }
+        s_preview.Visible = true;
+        s_previewBtn.Text = "Hide preview";
+        ShowPreview();
+        s_win!.SetPage("preview");   // its own size while the preview shows
+    }
+
+    static void ShowPreview()
+    {
+        string report = Build(true);
+        s_preview.Text = report;
+        s_note.Text = $"{report.Length:N0} characters.";
     }
 
     static string Mod => s_mod.Selected <= 0 ? "Loader" : s_mod.GetItemText(s_mod.Selected);

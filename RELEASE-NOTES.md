@@ -2,6 +2,10 @@ Extract the zips into the Melvor Idle 2 game folder (next to the game's program)
 
 Already using Melvor Mod Loader? Keep it and extract only the mod zips you want. Astrolabe mods now run on either loader. Update all Astrolabe mods together with this release.
 
+## 0.5.1
+- Loader 0.5.1: Preview in Report a bug shows the whole report before you copy it.
+- All mods (Anchor 0.3.1, Beacon 0.5.1, Course 0.14.2, Deckhand 0.3.1, Hold 0.7.1, Logbook 0.4.1, Spyglass 0.3.1): windows no longer grow for nothing when a list refreshes, and shrink back when you hide Preview or Help.
+
 ## 0.5.0
 A look over every mod's window, like Course got in 0.4.5, and Linux support.
 - Linux and Steam Deck: new `AstrolabeLoader-Linux` and `AstrolabeAll-Linux` zips for the native game.

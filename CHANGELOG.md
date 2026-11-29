@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+- Loader 0.5.1: Report a bug's Preview shows the whole report as it will be copied (it only showed a character count). The log line no longer says "Windows user name".
+- All mods (Anchor 0.3.1, Beacon 0.5.1, Course 0.14.2, Deckhand 0.3.1, Hold 0.7.1, Logbook 0.4.1, Spyglass 0.3.1): windows no longer grow for nothing when a list refreshes (Check now in the Mods menu, opening a window); they measure once the change has settled. Hiding a part (Preview, Help) shrinks the window back. Clicking or double-clicking the corner no longer saves a size; only dragging it does.
+
 ## 0.5.0
 A look over every mod's window, after the same pass on Course in 0.4.5, and Linux support.
 - Linux and Steam Deck: `AstrolabeLoader-Linux` and `AstrolabeAll-Linux` zips for the native game (the loader in `data_MelvorModLoader_linuxbsd_x86_64`). Under Proton, the Windows zips work as before. Mod zips are the same on both. Zips now use `/` paths so Linux tools extract them cleanly. Bug reports hide your Linux home folder and say when the game runs under Proton or on a Steam Deck.

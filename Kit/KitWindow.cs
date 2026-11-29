@@ -24,6 +24,9 @@ sealed partial class KitWindow
     readonly string _key;
     bool _dragging, _resizing;
     bool _placed;
+    int _change;          // counts content changes, so only the last one in a burst refits
+    int _settle;          // the same for page switches and Refit
+    bool _resizeMoved;    // the corner was dragged, not only clicked
     // Where the window belongs (centred, or where it was dragged). Keeping it on screen moves it only for as long as
     // it doesn't fit there, so a window that is briefly tall while it settles doesn't stay pushed up.
     Vector2 _home;
@@ -145,12 +148,18 @@ sealed partial class KitWindow
         Body = new VBoxContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         _scroll.AddChild(Body);
         column.AddChild(_scroll);
-        // Content that grows (a longer list, a new row) grows the window; it only shrinks back when reopened.
+        // Content that grows (a longer list, a new row) grows the window; it only shrinks back when reopened or on
+        // another page. Measured once the change has settled: while a list is rebuilt the old rows are still there for
+        // a frame (QueueFree) and wrapped text is briefly tall, which would grow the window for nothing.
         Body.MinimumSizeChanged += () =>
         {
             if (!_layer.Visible) return;
-            if (Sized) Callable.From(() => SqueezeTables(_scroll.Size.Y)).CallDeferred();
-            else Callable.From(() => Fit(shrink: false)).CallDeferred();
+            int change = ++_change;
+            ((SceneTree)Engine.GetMainLoop()).CreateTimer(0.05).Timeout += () =>
+            {
+                if (change != _change || !_layer.Visible) return;
+                if (Sized) SqueezeTables(_scroll.Size.Y); else Fit(shrink: false);
+            };
         };
 
         // Corner grip: drag to resize, double-click to go back to fitting the content.
@@ -206,13 +215,24 @@ sealed partial class KitWindow
     {
         if (page == _page) return;
         _page = page;
-        // After the switch has laid out, so the new page's size is known.
-        Callable.From(() =>
+        // Once the switch has laid out (a frame or two), so the new page's size is known.
+        Settle();
+    }
+
+    /// <summary>Fits the window to what it shows now, shrinking too (after showing or hiding a part of it).</summary>
+    public void Refit() => Settle();
+
+    void Settle()
+    {
+        _change++;   // a pending grow from before the switch no longer applies
+        int settle = ++_settle;
+        Callable.From(() => { if (_layer.Visible && settle == _settle) { Layout(); KeepOnScreen(); } }).CallDeferred();
+        ((SceneTree)Engine.GetMainLoop()).CreateTimer(0.05).Timeout += () =>
         {
-            if (!_layer.Visible) return;
+            if (!_layer.Visible || settle != _settle) return;
             Layout();
             KeepOnScreen();
-        }).CallDeferred();
+        };
     }
 
     /// <summary>The screen in this window's units (the Mods menu scale applied).</summary>
@@ -337,21 +357,29 @@ sealed partial class KitWindow
                 Callable.From(KeepOnScreen).CallDeferred();
                 return;
             }
-            _resizing = mb.Pressed;
             if (mb.Pressed)
             {
+                _resizing = true;
+                _resizeMoved = false;
                 BringToFront();
                 _resizeFrom = Root.GetGlobalMousePosition();
                 _sizeFrom = Root.Size;
                 Root.CustomMinimumSize = Vector2.Zero;
                 _scroll.CustomMinimumSize = Vector2.Zero;
             }
-            else WindowPrefs.SetSize(SizeKey, Root.Size);
+            else if (_resizing)
+            {
+                _resizing = false;
+                // Only a drag keeps a size; a click (or the release after a double-click) leaves it fitting its content.
+                if (_resizeMoved) WindowPrefs.SetSize(SizeKey, Root.Size);
+                else Layout();
+            }
         }
         else if (e is InputEventMouseMotion && _resizing)
         {
             Vector2 screen = Screen;
             Vector2 s = _sizeFrom + Root.GetGlobalMousePosition() - _resizeFrom;
+            if ((s - _sizeFrom).LengthSquared() >= 4) _resizeMoved = true;
             Root.Size = new Vector2(
                 Mathf.Clamp(s.X, 360, Mathf.Max(360, screen.X - Root.Position.X)),
                 Mathf.Clamp(s.Y, 240, Mathf.Max(240, screen.Y - Root.Position.Y))).Round();
@@ -373,7 +401,7 @@ sealed partial class KitWindow
     {
         _helpCard.Visible = !_helpCard.Visible;
         _help.Text = _helpCard.Visible ? "Hide help" : "Help";
-        if (!Sized) Fit();
+        Settle();
     }
 
     /// <summary>Text on the Close button, e.g. "Close (F6)".</summary>
