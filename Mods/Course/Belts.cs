@@ -15,6 +15,8 @@ public sealed class BeltSet
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
     public string Name { get; set; } = "";
     public string Skill { get; set; } = "";
+    /// <summary>Put on by every step of this skill that has no set of its own (one per skill).</summary>
+    public bool Default { get; set; }
     public List<BeltSlot> Slots { get; set; } = new();
 }
 
@@ -32,6 +34,9 @@ public sealed class BeltSlot
 /// </summary>
 static class Belts
 {
+    /// <summary>Step.Belt value: leave the toolbelt as it is, even when the skill has a default set.</summary>
+    public const string Leave = "-";
+
     public sealed record SlotInfo(ToolbeltSlot Slot, IActiveToolbeltSlot? Active, bool Unlocked)
     {
         public Item? Item => Active?.Equipped?.Item;

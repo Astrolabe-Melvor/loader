@@ -69,7 +69,7 @@ static class ShopSource
         if (shop == null) return prices;
         foreach (ShopPurchase p in shop.Config.Purchases)
         {
-            if (shop.IsPurchased(p) || !Visible(p) || p.Costs.Items.Count > 0 || p.Costs.Currencies.Any(c => c.Currency.Id != Gold)) continue;
+            if (shop.IsPurchased(p) || !Visible(p) || !Unlocked(p) || p.Costs.Items.Count > 0 || p.Costs.Currencies.Any(c => c.Currency.Id != Gold)) continue;
             long gp = p.Costs.Currencies.Sum(c => c.Quantity);
             foreach (ItemQuantity i in p.Provides.Items)
             {
@@ -81,6 +81,9 @@ static class ShopSource
         }
         return prices;
     }
+
+    /// <summary>Whether you can't buy it yet (hidden, or its requirements aren't met).</summary>
+    public static bool Locked(Game game, string id) => ById(game, id) is { } p && (!Visible(p) || !Unlocked(p));
 
     public static ShopPurchase? ById(Game game, string id) =>
         Shop(game)?.Config.Purchases.FirstOrDefault(p => p.Id == id || Catalog.Local(p.Id) == Catalog.Local(id));

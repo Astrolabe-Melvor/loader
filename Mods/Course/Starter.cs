@@ -305,11 +305,13 @@ static class Starter
         PlanData? data = PlanData.Loaded;
         if (data != null)
         {
-            Planner? self = funding == Funding.Self ? SelfPlanner(game, data) : null;
+            Planner? self = funding == Funding.Self ? SelfPlanner(game, data, SelfBuys) : null;
             var xp = new Dictionary<string, double>();
+            var ins = new Dictionary<string, List<(string Item, double PerHour)>>();
             foreach (var r in data.Rates)
             {
                 if (r.Skill != skill.Name && r.Skill != Catalog.Local(skill.Id)) continue;
+                ins[Catalog.Local(r.Id[(r.Id.IndexOf(':') + 1)..])] = r.In;
                 double v = r.Xp;
                 if (funding == Funding.None && r.In.Count > 0) v = double.NaN;
                 if (self != null)
@@ -320,7 +322,15 @@ static class Starter
                 }
                 xp[Catalog.Local(r.Id[(r.Id.IndexOf(':') + 1)..])] = v;
             }
-            if (funding != Funding.Bank)
+            if (funding == Funding.Bank)
+            {
+                // Only what the bank can feed now: an action whose ingredients aren't there would just fail to start
+                // (Apple Pancake topped Cooking with no apples).
+                var full = Catalog.Items(game).GroupBy(i => Catalog.Local(i.Id)).ToDictionary(g => g.Key, g => g.First().Id);
+                open = open.Where(x => !ins.TryGetValue(Catalog.Local(x.a.Ref.Target), out var need)
+                                       || need.All(n => full.TryGetValue(n.Item, out string? id) && Queue.BankCount(game, id) > 0)).ToList();
+            }
+            else
                 // Only actions the plan knows and that fit the funding choice (no used-up toolbelt items either).
                 open = open.Where(x => xp.TryGetValue(Catalog.Local(x.a.Ref.Target), out double v) && !double.IsNaN(v)
                                        && !Toolbelt.UsesConsumable(game, x.a.Ref)).ToList();
@@ -337,19 +347,24 @@ static class Starter
     }
 
     // A self-funded planner is costly to build (it prices every item); one per half minute is plenty.
-    static Planner? s_selfPlanner;
-    static DateTime s_selfPlannerAt;
-    static object? s_selfPlannerFor;
+    static readonly Planner?[] s_selfPlanner = new Planner?[2];
+    static readonly DateTime[] s_selfPlannerAt = new DateTime[2];
+    static readonly object?[] s_selfPlannerFor = new object?[2];
 
-    public static Planner SelfPlanner(Game game, PlanData data)
+    /// <summary>Fastest XP's gathering may buy what no skill makes from the shop (Course's option, set by the queue).</summary>
+    public static bool SelfBuys = true;
+
+    /// <param name="buy">Buy what no skill makes from the shop (Fastest XP when allowed; never for Most GP, whose GP it would spend).</param>
+    public static Planner SelfPlanner(Game game, PlanData data, bool buy = false)
     {
-        if (s_selfPlanner == null || s_selfPlannerFor != game || DateTime.UtcNow - s_selfPlannerAt > TimeSpan.FromSeconds(30))
+        int i = buy ? 1 : 0;
+        if (s_selfPlanner[i] == null || s_selfPlannerFor[i] != game || DateTime.UtcNow - s_selfPlannerAt[i] > TimeSpan.FromSeconds(30))
         {
-            s_selfPlanner = new Planner(data, game, selfFunded: true);
-            s_selfPlannerAt = DateTime.UtcNow;
-            s_selfPlannerFor = game;
+            s_selfPlanner[i] = new Planner(data, game, selfFunded: true, buy: buy);
+            s_selfPlannerAt[i] = DateTime.UtcNow;
+            s_selfPlannerFor[i] = game;
         }
-        return s_selfPlanner;
+        return s_selfPlanner[i]!;
     }
 
     /// <summary>The planner's rate for an action (null when the plan doesn't know it).</summary>

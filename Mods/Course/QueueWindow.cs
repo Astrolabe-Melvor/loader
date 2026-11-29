@@ -834,10 +834,13 @@ sealed partial class QueueWindow
                 if (RewardModes.AnvilUnlocked(game, s.Action.Entity)) text += "; smithing uses the Sacrificial Anvil (GP straight away, a little more than selling)";
                 if (PlanData.Get(_queue.Folder, _queue.Log) == null) warn.Add("The planner's data is not loaded yet, so it cannot rank actions by GP.");
             }
+            else if (s.IsBest && !s.IsTech && s.Funding == Funding.Bank)
+                text += ". Only what the bank has the ingredients for";
             else if (s.IsBest && !s.IsTech && s.Funding != Funding.Bank)
             {
                 text += s.Funding == Funding.None ? ". Only actions that use nothing from the bank"
-                    : ". Ranks by XP per hour counting the time to gather the ingredients, gathers them first and never touches your bank stock of them";
+                    : ". Ranks by XP per hour counting the time to gather the ingredients, gathers them first and never touches your bank stock of them"
+                      + (_queue.State.SelfBuys ? "; buys what no skill makes from the shop" : "");
                 if (PlanData.Get(_queue.Folder, _queue.Log) == null) warn.Add("The planner's data is not loaded yet, so it cannot rank actions.");
             }
             if (s.IsBest && !s.IsTech) text += TopPicks(game, s);
@@ -1390,6 +1393,7 @@ sealed partial class QueueWindow
         Setting(q, "Start over when the queue ends", "", s => s.Loop, (s, v) => s.Loop = v);
         Setting(q, "Take finished steps off the list", "Kept while the queue loops. Skipped steps stay so you can see them.", s => s.RemoveFinished, (s, v) => s.RemoveFinished = v);
         Setting(q, "Pause when the bank is full", "", s => s.BankGuard, (s, v) => s.BankGuard = v);
+        Setting(q, "Fastest XP may buy ingredients no skill makes", "When it gathers its own ingredients: buys them from the shop (Sushi Base), earning the GP first. Most GP never does.", s => s.SelfBuys, (s, v) => s.SelfBuys = v);
         Setting(q, "Sound and taskbar flash", "When the queue finishes, skips a step or pauses.", s => s.Alerts, (s, v) => s.Alerts = v);
 
         // Gear and combat: the gear switch, with what depends on it under it.
@@ -2280,8 +2284,21 @@ sealed partial class QueueWindow
     void FillBelt(string skill, string select)
     {
         _belt.Clear();
-        _belt.AddItem("leave the toolbelt as it is");
-        _belt.SetItemMetadata(0, "");
+        BeltSet? def = _queue.State.Belts.FirstOrDefault(b => b.Skill == skill && b.Default);
+        if (def != null)
+        {
+            // No set of its own: the skill's default goes on.
+            _belt.AddItem($"the skill's default set ({def.Name})");
+            _belt.SetItemMetadata(0, "");
+            _belt.AddItem("leave the toolbelt as it is");
+            _belt.SetItemMetadata(1, Belts.Leave);
+            _belt.Select(select == Belts.Leave ? 1 : 0);
+        }
+        else
+        {
+            _belt.AddItem("leave the toolbelt as it is");
+            _belt.SetItemMetadata(0, "");
+        }
         foreach (BeltSet b in _queue.State.Belts.Where(b => b.Skill == skill))
         {
             _belt.AddItem(b.Name + (b.Slots.Any(x => x.Refill > 0) ? " (refills)" : ""));
@@ -2289,12 +2306,12 @@ sealed partial class QueueWindow
             if (b.Id == select) _belt.Select(_belt.ItemCount - 1);
         }
         if (_belt.Selected < 0) _belt.Select(0);
-        bool none = _belt.ItemCount == 1;
+        bool none = _queue.State.Belts.All(b => b.Skill != skill);
         _belt.Visible = _beltEdit.Visible = !none;
         _beltNone.Visible = _beltMake.Visible = none;
         _beltSkill = skill;
         _beltNone.Text = $"No {Catalog.Skills(KitGame.Current!).FirstOrDefault(k => k.Id == skill)?.Name ?? "toolbelt"} sets yet, so the toolbelt stays as it is.";
-        _belt.TooltipText = "A toolbelt set to put on when this step starts. Make sets in the Toolbelts tab.";
+        _belt.TooltipText = "A toolbelt set to put on when this step starts. Make sets in the Toolbelts tab; a set marked as the skill's default goes on for every step without its own.";
     }
 
     static string CombatText(Game game, Step s)
@@ -2312,7 +2329,10 @@ sealed partial class QueueWindow
         var picks = s.IsGold
             ? Starter.GoldScored(game, s.Action.Entity, s.Funding).Take(5).Select(x => (x.Ref, Value: x.Gp, Unit: "GP")).ToList()
             : Starter.BestScored(game, s.Action.Entity, s.Funding, s.UseRewardMode).Take(5).Select(x => (x.Ref, Value: x.Xp, Unit: "XP")).ToList();
-        if (picks.Count == 0) return ". Nothing fits right now";
+        if (picks.Count == 0)
+            return s.Funding == Funding.Bank && !Opener.IsShut(game, s.Action)
+                ? ". Nothing fits right now: the bank has no ingredients for it (Gather the ingredients itself gets them)"
+                : ". Nothing fits right now";
         return ". Top picks now: " + string.Join(", ", picks.Select((x, i) =>
             $"{i + 1}. {x.Ref.Label}" + (double.IsNaN(x.Value) ? "" : $" ({x.Value:N0} {x.Unit}/h)")));
     }

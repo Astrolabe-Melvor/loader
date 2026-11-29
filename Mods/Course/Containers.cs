@@ -20,6 +20,14 @@ static class Containers
         return s_by.TryGetValue(localItem, out var list) ? list : new();
     }
 
+    /// <summary>Every item a container gives (short id) to its containers (short ids) and what each gives per open.</summary>
+    public static IEnumerable<(string Item, string Box, double Per)> All(Game game)
+    {
+        if (s_for != game || s_by == null) { s_for = game; s_by = Build(game); }
+        foreach (var (item, list) in s_by)
+            foreach (var (box, per) in list) yield return (item, Catalog.Local(box.Id), per);
+    }
+
     public static ActionRef Ref(Item box) =>
         new() { Entity = Starter.OpenEntity, Target = box.Id, Label = $"Open from bank: {box.DisplayName}" };
 

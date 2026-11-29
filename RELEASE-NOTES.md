@@ -4,6 +4,10 @@ Already using Melvor Mod Loader? Keep it and extract only the mod zips you want.
 
 ## 0.5.4
 - Course 0.14.5: a new Open from bank step opens chests, packs and clumps (down to an amount you keep). Plan an item uses them: Seaweed plans fishing Seaweed Clumps, then opening them.
+- Course 0.14.5: Fastest XP from the bank picks only what the bank can feed. Gathering its own ingredients opens chests and clumps, and Fastest XP buys what no skill makes (Sushi Base), so it can level through sushi from an empty bank.
+- Course 0.14.5: default toolbelt sets per skill, put on by every step of that skill without its own set.
+- Course 0.14.5: a Buy from shop step you can't buy from yet makes the item instead when a skill can (Sushi Base before Skilled Chef).
+- Loader 0.5.4, Course 0.14.5, Beacon 0.5.2, Deckhand 0.3.3, Hold 0.7.2, Logbook 0.4.2: unticked check boxes are easy to see.
 
 ## 0.5.3
 - Spyglass 0.5.0: the tooltip panel matches the game's tooltip, with skill icons, what you can do now first and its rate per hour (with Course), locked ways dimmed with what they need, and a choice of always, while holding Shift, or never. Shift+F10 over an item plans it in Course.

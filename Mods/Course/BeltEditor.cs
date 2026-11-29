@@ -24,6 +24,7 @@ sealed class BeltEditor
     public Control NameRow { get; private set; } = null!;
     public Control Grid => _grid;
     readonly Button _save, _delete, _wear;
+    readonly CheckBox _default;
     BeltSet? _work;          // the set being edited (a copy until saved)
     bool _dirty;
 
@@ -45,6 +46,10 @@ sealed class BeltEditor
         _used = Kit.Label("", null, 12, "Dim");
         _wear = Tip(Kit.Btn("Put it on now", Wear), "Equip this set in the skill's toolbelt now, from the bank");
         box.AddChild(NameRow = Kit.Row(Field("name"), _name, _save, _delete, _used, Kit.Spacer(), _wear));
+        _default = new CheckBox { Text = "The skill's default: put on by every step of this skill without its own set",
+            TooltipText = "Planned, gathering and shared steps get it too. One default per skill; a step can still pick another set or \"leave the toolbelt as it is\"." };
+        _default.Toggled += on => { if (_work != null && _work.Default != on) { _work.Default = on; Dirty(); } };
+        box.AddChild(_default);
 
         _grid = new GridContainer { Columns = 5 };
         _grid.AddThemeConstantOverride("h_separation", 12);
@@ -130,7 +135,7 @@ sealed class BeltEditor
     {
         BeltSet? saved = _q.State.Belts.FirstOrDefault(b => b.Id == id);
         if (saved != null)
-            _work = new BeltSet { Id = saved.Id, Name = saved.Name, Skill = saved.Skill, Slots = saved.Slots.Select(s => new BeltSlot { Slot = s.Slot, Item = s.Item, Refill = s.Refill }).ToList() };
+            _work = new BeltSet { Id = saved.Id, Name = saved.Name, Skill = saved.Skill, Default = saved.Default, Slots = saved.Slots.Select(s => new BeltSlot { Slot = s.Slot, Item = s.Item, Refill = s.Refill }).ToList() };
         _dirty = false;
         Build();
     }
@@ -159,7 +164,9 @@ sealed class BeltEditor
         _q.SetOption(st =>
         {
             int at = st.Belts.FindIndex(b => b.Id == copy.Id);
-            var stored = new BeltSet { Id = copy.Id, Name = copy.Name.Trim(), Skill = copy.Skill, Slots = copy.Slots.Where(s => s.Item.Length > 0).Select(s => new BeltSlot { Slot = s.Slot, Item = s.Item, Refill = s.Refill }).ToList() };
+            // One default per skill: making this one the default takes it off the others.
+            if (copy.Default) foreach (BeltSet o in st.Belts.Where(b => b.Skill == copy.Skill && b.Id != copy.Id)) o.Default = false;
+            var stored = new BeltSet { Id = copy.Id, Name = copy.Name.Trim(), Skill = copy.Skill, Default = copy.Default, Slots = copy.Slots.Where(s => s.Item.Length > 0).Select(s => new BeltSlot { Slot = s.Slot, Item = s.Item, Refill = s.Refill }).ToList() };
             if (at >= 0) st.Belts[at] = stored; else st.Belts.Add(stored);
         });
         _dirty = false;
@@ -198,8 +205,10 @@ sealed class BeltEditor
         bool on = _work != null && game != null && skill != null;
         _save.Disabled = _delete.Disabled = _wear.Disabled = !on;
         _name.Editable = on;
+        _default.Disabled = !on;
+        _default.SetPressedNoSignal(on && _work!.Default);
         int users = on ? _q.State.Steps.Count(st => st.Belt == _work!.Id) : 0;
-        _used.Text = users == 0 ? "" : $"used by {users} step{(users == 1 ? "" : "s")}";
+        _used.Text = (users == 0 ? "" : $"used by {users} step{(users == 1 ? "" : "s")}") + (on && _work!.Default ? (users == 0 ? "" : ", ") + "the skill's default" : "");
         _delete.TooltipText = users == 0 ? "Delete this set" : $"Delete this set; the {users} step{(users == 1 ? "" : "s")} using it will leave the toolbelt as it is";
         if (!on)
         {

@@ -151,14 +151,18 @@ sealed class Planner
     /// <summary>A rough GP rate to turn shop prices into play time when comparing ways to get an item.</summary>
     const double GpPerHour = 100_000;
 
-    /// <summary>Self-funded: gather every ingredient (none taken from the bank, nothing bought).</summary>
+    /// <summary>Self-funded: gather every ingredient (none taken from the bank).</summary>
     readonly bool _self;
+    /// <summary>Items no skill makes can be bought from the shop with GP (the GP earned first).</summary>
+    readonly bool _buy;
 
-    public Planner(PlanData data, Game game, bool selfFunded = false)
+    /// <param name="buy">Buy what no skill makes; by default only when not self-funded.</param>
+    public Planner(PlanData data, Game game, bool selfFunded = false, bool? buy = null)
     {
         _data = data;
         _game = game;
         _self = selfFunded;
+        _buy = buy ?? !selfFunded;
         foreach (GameEntity e in game.Entities.GetAllObjects())
         {
             ExperienceComponent? xp = e.Components.Values.OfType<ExperienceComponent>().FirstOrDefault();
@@ -166,7 +170,7 @@ sealed class Planner
         }
         // Shop items bought with GP count as ingredients worth their price in play time, so actions that use them
         // (arena runs need Arena Entry Tickets) are not dropped as impossible.
-        if (!_self) foreach (var (item, gp) in ShopSource.GpPrices(game)) _shopHours[item] = gp / GpPerHour;
+        if (_buy) foreach (var (item, gp) in ShopSource.GpPrices(game)) _shopHours[item] = gp / GpPerHour;
         _costNow = Costs(anyLevel: false);
         _costAny = Costs(anyLevel: true);
     }
@@ -247,6 +251,10 @@ sealed class Planner
                     if (h < (cost.TryGetValue(item, out double old) ? old : double.PositiveInfinity) - 1e-12) { cost[item] = h; changed = true; }
                 }
             }
+            // Chests, packs and clumps: opening is instant, so an item costs its box's hours over what one open gives.
+            foreach (var (item, box, per) in Containers.All(_game))
+                if (cost.TryGetValue(box, out double bh) && bh / per < (cost.TryGetValue(item, out double old) ? old : double.PositiveInfinity) - 1e-12)
+                { cost[item] = bh / per; changed = true; }
             if (!changed) break;
         }
         return cost;
@@ -368,7 +376,7 @@ sealed class Planner
             return;
         }
 
-        if (best == null && !_self && ShopSource.For(_game, item) is { } buy)
+        if (best == null && _buy && ShopSource.For(_game, item) is { } buy)
         {
             // No skill makes it, but the shop sells it: earn what it costs, then buy it.
             string full = buy.Provides.Items.First(i => Catalog.Local(i.Item.Id) == item).Item.Id;

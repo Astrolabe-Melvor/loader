@@ -227,6 +227,8 @@ public sealed class QueueState
     public int FoodMakeAmount { get; set; } = 500;
     /// <summary>For <see cref="FoodOut.MakeMore"/>: gather every ingredient instead of using what's in the bank.</summary>
     public bool FoodSelfFund { get; set; }
+    /// <summary>Fastest XP gathering its own ingredients buys what no skill makes from the shop (earning the GP first).</summary>
+    public bool SelfBuys { get; set; } = true;
     /// <summary>History keeps this many lines (in the tab and on disk); older ones are dropped.</summary>
     public int HistoryLimit { get; set; } = 2000;
     /// <summary>Kinds of history line to highlight (see <see cref="Queue.HistoryKinds"/>).</summary>
@@ -432,6 +434,7 @@ sealed class Queue
     {
         _character = character;
         State = Read(LiveFile) ?? new QueueState();
+        Starter.SelfBuys = State.SelfBuys;
         LoadHistory();
         Status = State.Running ? "Resuming" : "Not running";
         Notify();
@@ -553,7 +556,7 @@ sealed class Queue
                 Name = q.Name, Loop = q.Loop, Idle = q.Idle, Steps = q.Steps.Select(s => s.Copy()).ToList(),
                 Alerts = o.Alerts, FoodGuard = o.FoodGuard, BankGuard = o.BankGuard, Hud = o.Hud, AutoGear = o.AutoGear, SkillGear = o.SkillGear, WeaponRestore = o.WeaponRestore, OffhandRestore = o.OffhandRestore, SlotRestore = o.SlotRestore, SlayerGauntlet = o.SlayerGauntlet, Belts = o.Belts,
                 SlayerSkip = o.SlayerSkip, SlayerExtend = o.SlayerExtend, SlayerReserve = o.SlayerReserve, SlayerRerollLocked = o.SlayerRerollLocked, SlayerAlways = o.SlayerAlways, FinesseGear = o.FinesseGear, FinesseFood = o.FinesseFood, FinesseFloor = o.FinesseFloor, HudX = o.HudX, HudY = o.HudY, HudMin = o.HudMin,
-                FoodSkip = o.FoodSkip, FoodAllow = o.FoodAllow, HealBiggestFirst = o.HealBiggestFirst, FoodOut = o.FoodOut, FoodMake = o.FoodMake, FoodMakeAmount = o.FoodMakeAmount, FoodSelfFund = o.FoodSelfFund, HistoryLimit = o.HistoryLimit, HistoryFlags = o.HistoryFlags, HistorySeen = o.HistorySeen, RewardRestore = o.RewardRestore,
+                FoodSkip = o.FoodSkip, FoodAllow = o.FoodAllow, HealBiggestFirst = o.HealBiggestFirst, FoodOut = o.FoodOut, FoodMake = o.FoodMake, FoodMakeAmount = o.FoodMakeAmount, FoodSelfFund = o.FoodSelfFund, SelfBuys = o.SelfBuys, PageButton = o.PageButton, RemoveFinished = o.RemoveFinished, HistoryLimit = o.HistoryLimit, HistoryFlags = o.HistoryFlags, HistorySeen = o.HistorySeen, RewardRestore = o.RewardRestore,
             };
             Status = $"Loaded \"{q.Name}\"";
         });
@@ -569,6 +572,7 @@ sealed class Queue
     void Edit(Action change)
     {
         change();
+        Starter.SelfBuys = State.SelfBuys;
         Save();
         Notify();
     }
@@ -1193,6 +1197,7 @@ sealed class Queue
             if (now < s.RetryAt) return false;
             string why = ShopSource.Buy(game, s);
             if (why.Length == 0) return Done(s, $"{s.Action.Label}: {s.Amount:N0} {s.ItemName} in the bank", "done");
+            if (ShopSource.Locked(game, s.Action.Target) && MakeInstead(game, s, why)) return true;
             s.RetryAt = now + 10;
             string state = "waiting: " + why;
             if (s.State == state) return false;
@@ -1250,7 +1255,9 @@ sealed class Queue
                 s.State = PlanData.Loaded == null && (s.IsGold || s.Funding != Funding.Bank) ? "waiting for the planner data (" + PlanData.State + ")"
                     : s.Funding == Funding.None ? "waiting: everything here uses something from the bank"
                     : s.Funding == Funding.Self ? "waiting: nothing here can be gathered for at your levels"
-                    : s.IsGold ? "waiting: nothing makes GP with what you have" : "waiting: nothing to train yet";
+                    : s.IsGold ? "waiting: nothing makes GP with what you have"
+                    : Opener.IsShut(game, s.Action) ? "waiting: nothing to train yet"
+                    : "waiting: nothing to train with what's in the bank (Materials: gather the ingredients itself would get them)";
             }
             // Most GP: turn what it made into GP.
             if (s.IsGold && s.SellOutput && s.Resolved != null)
@@ -1414,7 +1421,14 @@ sealed class Queue
         return switched;
     }
 
-    public BeltSet? SetOf(Step s) => s.Belt.Length == 0 ? null : State.Belts.FirstOrDefault(b => b.Id == s.Belt);
+    /// <summary>The step's toolbelt set: its own, else its skill's default set (none when it says leave it).</summary>
+    public BeltSet? SetOf(Step s)
+    {
+        if (s.Belt == Belts.Leave) return null;
+        if (s.Belt.Length > 0) return State.Belts.FirstOrDefault(b => b.Id == s.Belt);
+        string skill = (s.Resolved ?? s.Action).Entity;
+        return State.Belts.FirstOrDefault(b => b.Default && b.Skill == skill);
+    }
 
     /// <summary>
     /// Whether a step runs its recipe in the skill's other mode: Most GP always with the Sacrificial Anvil (it pays
@@ -1569,7 +1583,8 @@ sealed class Queue
 
         if (Starter.IsRunning(game, act)) Starter.Component(game, act)?.TryStop(true);
         if (now - s.GatherWindowStart > 1800) { s.GatherWindowStart = now; s.Gathers = 0; }
-        var planner = new Planner(data, game, selfFunded: true);
+        // Fastest XP may buy what no skill makes (Sushi Base); Most GP never spends GP on its own ingredients.
+        var planner = new Planner(data, game, selfFunded: true, buy: !s.IsGold && State.SelfBuys);
         List<PlanLine> lines = planner.PlanMany(wants.Select(w => (w.Local, s.Reserve[w.Full] + Math.Max(1, (int)Math.Ceiling(w.PerHour * GatherHours)))));
         planner.ResolveIds(lines);
         List<Step> steps = lines.Any(l => l.Problem.Length > 0) ? new() : planner.ToSteps(lines);
@@ -1598,6 +1613,35 @@ sealed class Queue
         s.RetryAt = 0;
         s.State = "waiting: gathering the ingredients first";
         Note($"{Label(s)}: gathering the ingredients for {act.Label} ({steps.Count} step{(steps.Count == 1 ? "" : "s")}), then making");
+        return true;
+    }
+
+    /// <summary>
+    /// A shop step you can't buy from yet (Sushi Base before Skilled Chef): when a skill makes the item, the step
+    /// becomes the planner's steps to make what's still missing (ingredients first), in the same group.
+    /// </summary>
+    bool MakeInstead(Game game, Step s, string why)
+    {
+        PlanData? data = PlanData.Loaded;
+        if (data == null) return false;
+        int missing = s.Amount - BankCount(game, s.Item);
+        if (missing <= 0) return false;
+        var planner = new Planner(data, game);
+        List<PlanLine> lines = planner.Plan(Catalog.Local(s.Item), missing, more: true);
+        // Only if it is really made: not bought from the same locked purchase again, and nothing in the way.
+        if (lines.Count == 0 || lines.Any(l => l.Problem.Length > 0 || l.Shop == s.Action.Target)) return false;
+        planner.ResolveIds(lines);
+        List<Step> steps = planner.ToSteps(lines);
+        if (steps.Count == 0) return false;
+        foreach (Step n in steps) { n.Group = s.Group; n.GroupName = s.GroupName; }
+        Edit(() =>
+        {
+            int i = State.Steps.IndexOf(s);
+            if (i < 0) return;
+            State.Steps.RemoveAt(i);
+            State.Steps.InsertRange(i, steps);
+        });
+        Note($"{s.ItemName}: can't buy it yet ({why}), so making {missing:N0} instead ({steps.Count} step{(steps.Count == 1 ? "" : "s")})");
         return true;
     }
 

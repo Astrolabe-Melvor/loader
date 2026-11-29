@@ -244,8 +244,42 @@ static class Kit
         t.SetColor("font_hover_pressed_color", "CheckBox", Colors.White);
         t.SetColor("font_focus_color", "CheckBox", Text);
         t.SetColor("font_disabled_color", "CheckBox", new Color(Dim, 0.6f));
+        // The game's own box is dark grey on dark grey and nearly invisible on our panels: draw one with a light edge.
+        t.SetIcon("unchecked", "CheckBox", CheckIcon(false, 1f));
+        t.SetIcon("checked", "CheckBox", CheckIcon(true, 1f));
+        t.SetIcon("unchecked_disabled", "CheckBox", CheckIcon(false, 0.45f));
+        t.SetIcon("checked_disabled", "CheckBox", CheckIcon(true, 0.45f));
         t.SetColor("font_color", "CheckButton", Text);
         return t;
+    }
+
+    /// <summary>A 20 px check box: a light rounded-off edge, and a white tick on green when ticked.</summary>
+    static Texture2D CheckIcon(bool on, float alpha)
+    {
+        const int n = 20;
+        var px = new byte[n * n * 4];
+        void Put(int x, int y, Color c)
+        {
+            if (x < 0 || y < 0 || x >= n || y >= n) return;
+            int i = (y * n + x) * 4;
+            px[i] = (byte)(c.R * 255); px[i + 1] = (byte)(c.G * 255); px[i + 2] = (byte)(c.B * 255); px[i + 3] = (byte)(c.A * alpha * 255);
+        }
+        Color edge = on ? Good : Dim, fill = on ? new Color(0.24f, 0.45f, 0.2f) : new Color(0, 0, 0, 0.35f);
+        for (int y = 2; y < n - 2; y++)
+            for (int x = 2; x < n - 2; x++)
+            {
+                bool corner = (x == 2 || x == n - 3) && (y == 2 || y == n - 3);
+                if (corner) continue;
+                bool border = x < 4 || y < 4 || x >= n - 4 || y >= n - 4;
+                Put(x, y, border ? edge : fill);
+            }
+        if (on)
+        {
+            // The tick: down from (6,10) to (9,13), then up to (14,7), two pixels thick.
+            for (int k = 0; k <= 3; k++) { Put(6 + k, 10 + k, Colors.White); Put(6 + k, 11 + k, Colors.White); }
+            for (int k = 0; k <= 5; k++) { Put(9 + k, 13 - k, Colors.White); Put(9 + k, 14 - k, Colors.White); }
+        }
+        return ImageTexture.CreateFromImage(Image.CreateFromData(n, n, false, Image.Format.Rgba8, px));
     }
 
     static void ButtonStyle(Theme t, string type, string normal)
