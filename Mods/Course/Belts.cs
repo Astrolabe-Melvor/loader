@@ -73,7 +73,7 @@ static class Belts
         var any = Catalog.AnyAction(game);
         if (any == null) return list;
         foreach (var st in any.Inventory.Stacks)
-            if (!st.IsPlaceholder && st.Item.Capabilities.TryGet<ToolbeltCapability>(out ToolbeltCapability? c) && c != null
+            if (st.Quantity > 0 && st.Item.Capabilities.TryGet<ToolbeltCapability>(out ToolbeltCapability? c) && c != null
                 && c.FitsInSlot == slot.FitsType && c.Requirements.AreMet)
                 list.Add(st.Item);
         return list.Distinct().OrderBy(i => i.DisplayName.ToString()).ToList();

@@ -55,7 +55,7 @@ static class Starter
         if (sale == null) return "the bank could not be found";
         Item? item = Catalog.FindItem(game, itemId);
         if (item == null) return "item not found";
-        IReadonlyItemStack? stack = sale.Inventory.Stacks.FirstOrDefault(st => st.Item == item && !st.IsPlaceholder);
+        IReadonlyItemStack? stack = sale.Inventory.Stacks.FirstOrDefault(st => st.Item == item && st.Quantity > 0);
         if (stack == null) return "";
         if (stack.IsLocked) return "the bank stack is locked";
         int sell = ((IInventory)sale.Inventory).GetQuantity(item) - Math.Max(0, keep);
@@ -75,7 +75,7 @@ static class Starter
         Item? item = Catalog.FindItem(game, itemId);
         if (item == null) return "item not found";
         if (!item.Capabilities.TryGet<OpenableCapability>(out OpenableCapability? cap) || cap == null) return "it can't be opened";
-        IReadonlyItemStack? stack = bank.Inventory.Stacks.FirstOrDefault(st => st.Item == item && !st.IsPlaceholder);
+        IReadonlyItemStack? stack = bank.Inventory.Stacks.FirstOrDefault(st => st.Item == item && st.Quantity > 0);
         if (stack == null) return "";
         if (stack.IsLocked) return "the bank stack is locked";
         if (cap.Requirements != null && !cap.Requirements.AreMet)
@@ -86,6 +86,13 @@ static class Starter
         opened = res.Count;
         return res.WasStopped ? "the bank is full" : "";
     }
+
+    /// <summary>
+    /// Open for Fastest XP or Most GP: open now, or once the step puts toolbelt gear from the bank in place (the Mage
+    /// Tower's Fire Wizard Hat and Robes). "Nothing from the bank" leaves out what would use up a toolbelt item.
+    /// </summary>
+    static bool Doable(Game game, ActionChoice a, Funding funding) =>
+        !a.LockedNow || (Toolbelt.Usable(game, a) && (funding != Funding.None || !Toolbelt.UsesConsumable(game, a.Ref)));
 
     /// <summary>Whether the item is a chest or pack the bank can open.</summary>
     public static bool Openable(Item item) => item.Capabilities.TryGet<OpenableCapability>(out OpenableCapability? cap) && cap != null;
@@ -249,7 +256,7 @@ static class Starter
         {
             var rates = data.Rates.Where(r => r.Skill == skill.Name || r.Skill == Catalog.Local(skill.Id))
                 .GroupBy(r => Catalog.Local(r.Id[(r.Id.IndexOf(':') + 1)..])).ToDictionary(g => g.Key, g => g.First());
-            foreach (ActionChoice a in skill.Actions.Where(a => funding == Funding.Bank ? Toolbelt.Usable(game, a) : !a.LockedNow).DistinctBy(a => a.Ref.Target))
+            foreach (ActionChoice a in skill.Actions.Where(a => Doable(game, a, funding)).DistinctBy(a => a.Ref.Target))
             {
                 if (!rates.TryGetValue(Catalog.Local(a.Ref.Target), out var r)) continue;
                 if (funding != Funding.Bank && Toolbelt.UsesConsumable(game, a.Ref)) continue;
@@ -301,7 +308,7 @@ static class Starter
         if (Finesse.BestFor(game, entityId) is { } live) return live.Select(r => (r, double.NaN)).ToList();
         SkillChoice? skill = Catalog.Skills(game).FirstOrDefault(s => s.Id == entityId);
         if (skill == null) return new();
-        var open = skill.Actions.Select((a, i) => (a, i)).Where(x => funding == Funding.Bank ? Toolbelt.Usable(game, x.a) : !x.a.LockedNow).ToList();
+        var open = skill.Actions.Select((a, i) => (a, i)).Where(x => Doable(game, x.a, funding)).ToList();
         PlanData? data = PlanData.Loaded;
         if (data != null)
         {

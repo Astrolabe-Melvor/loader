@@ -37,6 +37,7 @@ Every purchase the game shows you, with cost and status: owned, ready, can't aff
 
 - **Upgrades** (a buy limit, like bank slots, stations, permits): rule **Buy as soon as I can**. **Add a buy rule to every upgrade shown** (press twice) gives that rule to every unowned upgrade in the current table.
 - **Items** (no buy limit, give an item, like arena gear, arrows, buckets, charms): rule **Buy once as soon as I can** (offered until you have bought it once), or **Keep ... stocked** with an amount. Hold buys until you have at least that many in the bank, and sell rules never sell below it.
+- **Make instead of buying:** with Course installed, an item a skill makes shows which skill, and **Make ... with Course** opens Course's planner on it with what your stock rule is short of.
 - Purchases that give no item can only be bought by hand.
 
 **Never spend below** sets a reserve for each currency you hold (GP, slayer coins, marks). Item costs never take an item below its keep amount in Rules. **Buy order:** *Cheapest first* (the purchase taking the smallest share of your money goes first), or *In my order*, where rules are numbered (move them with **Earlier** and **Later**) and one you can't afford yet holds back later rules paid with the same currency or item, so it gets saved up for. With Beacon installed, alerts can fire when a rule buys something or a purchase with a rule unlocks.

@@ -87,7 +87,8 @@ sealed partial class QueueWindow
     // table and below
     readonly Tree _table;
     readonly ActionPicker _idle;
-    readonly Label _idleNote, _status;
+    readonly Label _idleNote, _status, _finish;
+    double _finishAt;
     int _selected = -1;
     /// <summary>Ticked rows: Up, Down, Remove and dragging work on all of them at once.</summary>
     HashSet<int> _ticked = new();
@@ -350,6 +351,11 @@ sealed partial class QueueWindow
         _status = Kit.Label("", Kit.Good, 14);
         _status.ClipText = true;
         _win.Body.AddChild(_status);
+        _finish = Kit.Label("", null, 13, "Dim");
+        _finish.TooltipText = "The running step goes by its pace so far; the rest by the planner's rates (the game's base speeds, or your own from Astrolabe Tools), "
+            + "with levels and bank counts carried from step to step. Bonuses make it quicker.";
+        _finish.MouseFilter = Control.MouseFilterEnum.Pass;
+        _win.Body.AddChild(_finish);
 
         _win.Opened += OnOpened;
         _queue.Changed += () => { if (_win.Visible) Rebuild(); };
@@ -771,7 +777,7 @@ sealed partial class QueueWindow
         if (any == null) return list;
         foreach (var st in any.Inventory.Stacks)
         {
-            if (st.IsPlaceholder || (openable && !Starter.Openable(st.Item))) continue;
+            if (st.Quantity <= 0 || (openable && !Starter.Openable(st.Item))) continue;
             int n = any.Inventory.GetQuantity(st.Item);
             list.Add(new PickItem(st.Item.Id, st.Item.DisplayName.ToString(), st.Item.Icon, st.IsLocked,
                 st.IsLocked ? (openable ? "locked, never opened" : "locked, never sold") : $"have {n:N0}"));
@@ -820,6 +826,12 @@ sealed partial class QueueWindow
                 string what = $"{n.Condition.Item.DisplayName} in the {n.Skill} toolbelt";
                 if (n.Have > 0) text += $". Puts {what} first (you have {n.Have:N0})";
                 else warn.Add($"Needs {what}, and there is none in the bank: get one first.");
+            }
+            if (_do.Selected is ActionRef need && _queue.SetOf(s) is not null)
+            {
+                var keep = Toolbelt.Needs(game, need).Where(nb => nb.IsMet).ToList();
+                if (keep.Count > 0)
+                    text += $". Needs {string.Join(", ", keep.Select(nb => nb.Item.DisplayName.ToString()))} in the {keep[0].Component.Entity.DisplayName} toolbelt: they go back on after the set, so the set can't take them off";
             }
             // Locked only by a toolbelt item the step will put in place is not really locked.
             bool lockedByBeltOnly = belt.Count > 0 && belt.All(n => n.Have > 0) && _do.SelectedChoice?.Key is object key && Toolbelt.OnlyBelt(key);
@@ -1185,7 +1197,7 @@ sealed partial class QueueWindow
     }
 
     static string Duration(double h) =>
-        double.IsInfinity(h) || double.IsNaN(h) ? "?" : h < 1.0 / 60 ? "< 1 min" : h < 1 ? $"{Math.Round(h * 60)} min" : h < 48 ? $"{Math.Floor(h)} h {Math.Round(h % 1 * 60)} min" : $"{h / 24:0.#} days";
+        double.IsInfinity(h) || double.IsNaN(h) ? "?" : h < 1.0 / 60 ? "< 1 min" : h < 1 ? $"{Math.Round(h * 60)} min" : h < 48 ? $"{(int)Math.Round(h * 60) / 60} h {(int)Math.Round(h * 60) % 60} min" : $"{h / 24:0.#} days";
 
     void AddPlan()
     {
@@ -2017,6 +2029,8 @@ sealed partial class QueueWindow
                     case 7: WithStep(AddOpeners); break;
                     case 8: _queue.Ungroup(Rows()); _selectedGroup = ""; break;
                     case 9: if (_queue.State.Steps[_selected].Group is { Length: > 0 } fg) ToggleFold(fg); break;
+                    case 10: AfterMove(_queue.GroupTogether(Rows()), false); break;
+                    case 11: { int at = _queue.TakeOut(_selected); _selectedGroup = ""; AfterMove(new List<int> { at }, false); break; }
                 }
             };
             _table.AddChild(_rowMenu);
@@ -2031,10 +2045,15 @@ sealed partial class QueueWindow
         _rowMenu.AddItem("Move to the top" + them, 3);
         _rowMenu.AddItem("Move to the bottom" + them, 4);
         string grp = _queue.State.Steps[_selected].Group;
+        var rows = Rows();
+        // Ticked steps that aren't already exactly one group can become one.
+        bool oneGroup = rows.Count > 1 && _queue.State.Steps[rows[0]].Group is { Length: > 0 } rg && _queue.GroupRows(rg).SequenceEqual(rows);
+        if (grp.Length > 0 || (_ticked.Count > 1 && !oneGroup)) _rowMenu.AddSeparator();
+        if (_ticked.Count > 1 && !oneGroup) _rowMenu.AddItem($"Make the {_ticked.Count} ticked steps a group", 10);
         if (grp.Length > 0)
         {
-            _rowMenu.AddSeparator();
             _rowMenu.AddItem(_folded.Contains(grp) ? "Show the group's steps" : "Fold the group", 9);
+            if (n == 1 && _selectedGroup.Length == 0) _rowMenu.AddItem("Take this step out of the group", 11);
             _rowMenu.AddItem("Ungroup (the steps move on their own again)", 8);
         }
         if (n == 1 && _outOfOrder.TryGetValue(_queue.State.Steps[_selected], out var lk))
@@ -2254,6 +2273,7 @@ sealed partial class QueueWindow
             hint.SetCustomColor(1, Kit.Dim);
             for (int col = 0; col < 4; col++) hint.SetSelectable(col, false);
         }
+        _finishAt = 0;   // the steps changed
         UpdateStatus();
     }
 
@@ -2367,8 +2387,30 @@ sealed partial class QueueWindow
         int locked = _outOfOrder.Count(kv => !kv.Key.Done);
         if (locked > 0)
             _status.Text += (_status.Text.Length > 0 ? "  " : "") + $"{locked} step{(locked == 1 ? " is" : "s are")} locked where {(locked == 1 ? "it is" : "they are")} (gold): right-click to fix.";
+        UpdateFinish();
         _idleNote.Text = st.Idle == null ? "None set: when the queue waits or ends, your character keeps doing whatever it was doing." : "";
         _idleNote.Visible = st.Idle == null;
+    }
+
+    /// <summary>When the whole queue should be done, every few seconds (it reads the planner's rates for each step).</summary>
+    void UpdateFinish()
+    {
+        double now = Time.GetTicksMsec() / 1000.0;
+        if (now < _finishAt) return;
+        _finishAt = now + 5;
+        var st = _queue.State;
+        int left = st.Steps.Count(x => !x.Done && !x.PassedOver);
+        if (KitGame.Current is not Game game || left == 0) { _finish.Visible = false; return; }
+        var (hours, untimed) = _queue.TimeLeft(game);
+        string again = st.Loop ? " Then it starts over." : "";
+        string why = untimed == 0 ? "" : $"{untimed} step{(untimed == 1 ? "" : "s")} can't be timed (a gold goal, combat or thieving by level, waiting to observe)";
+        DateTime at = DateTime.Now.AddHours(hours);
+        string when = at.Date == DateTime.Today ? at.ToString("HH:mm") : at.ToString("ddd HH:mm");
+        _finish.Text = untimed == 0
+            ? $"Whole queue: about {Duration(hours)}, done around {when}.{again}"
+            : hours > 0 ? $"Whole queue: at least {Duration(hours)} (not before {when}); {why}.{again}"
+            : $"Whole queue: {why}.{again}";
+        _finish.Visible = true;
     }
 
     double _nextTick;
@@ -2496,10 +2538,27 @@ sealed class ActionPicker
         if (_allowBest && Finesse.Agility(KitGame.Current!)?.Entity.Id == s.Id)
             foreach (var t in Finesse.Techniques(KitGame.Current!))
                 picks.Add(new PickItem(Finesse.TechPrefix + t.Technique.Id, $"Train {t.Technique.DisplayName} technique (level {t.Experience.Level}/{t.Experience.LevelCap})", s.Icon, Note: "technique"));
-        picks.AddRange(s.Actions.Select(a => new PickItem(Key(a.Ref), a.Name, a.Icon, a.LockedNow, a.LockedNow ? (a.Key != null && Catalog.QuestOnly(a.Key) ? "needs its quest" : "locked") : "")));
+        Game? game = KitGame.Current;
+        picks.AddRange(s.Actions.Select(a => Pick(game, a)));
         // Default to the best action you can do now.
-        string? best = s.Actions.LastOrDefault(a => !a.LockedNow) is ActionChoice open ? Key(open.Ref) : null;
+        string? best = s.Actions.LastOrDefault(a => !a.LockedNow || (game != null && Toolbelt.Usable(game, a))) is ActionChoice open ? Key(open.Ref) : null;
         ActionPick.SetItems(picks, best);
+    }
+
+    /// <summary>
+    /// An action in the list: open; open once the step puts toolbelt items from the bank in place ("puts on Fire Wizard
+    /// Hat"); or dimmed with what it needs ("needs Thieving Level 36") instead of a bare "locked".
+    /// </summary>
+    PickItem Pick(Game? game, ActionChoice a)
+    {
+        string id = Key(a.Ref);
+        if (!a.LockedNow) return new PickItem(id, a.Name, a.Icon);
+        if (a.Key != null && Catalog.QuestOnly(a.Key)) return new PickItem(id, a.Name, a.Icon, true, "needs its quest");
+        if (game == null) return new PickItem(id, a.Name, a.Icon, true, "locked");
+        if (Toolbelt.Usable(game, a))
+            return new PickItem(id, a.Name, a.Icon, false, "puts on " + string.Join(", ", Toolbelt.Missing(game, a.Ref).Select(n => n.Condition.Item.DisplayName.ToString())));
+        string why = Catalog.Shut(game, a.Ref);
+        return new PickItem(id, a.Name, a.Icon, true, why.StartsWith("needs ") && why.Length <= 70 ? why : "locked");
     }
 
     /// <summary>Selects an action in the pickers, or "Nothing".</summary>

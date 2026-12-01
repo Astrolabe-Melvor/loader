@@ -27,7 +27,7 @@ static class Bulk
         var seen = new HashSet<Item>();
         foreach (IReadonlyItemStack st in bank.Inventory.Stacks.ToList())
         {
-            if (st.IsPlaceholder || st.IsLocked || !seen.Add(st.Item)) continue;
+            if (st.Quantity <= 0 || st.IsLocked || !seen.Add(st.Item)) continue;
             long spare = ((IInventory)bank.Inventory).GetQuantity(st.Item) - k.Shop.ItemFloor(st.Item.Id);
             if (spare > 0) yield return (st, spare);
         }

@@ -162,7 +162,7 @@ sealed class SpyglassWindow
             ?? game.Entities.GetAllObjects().SelectMany(e => e.Components.Values).OfType<ActionComponent>().FirstOrDefault();
         if (any == null) return ids;
         foreach (var st in any.Inventory.Stacks)
-            if (!st.IsPlaceholder) ids.Add(st.Item.Id.Contains(':') ? st.Item.Id[(st.Item.Id.LastIndexOf(':') + 1)..] : st.Item.Id);
+            if (st.Quantity > 0) ids.Add(st.Item.Id.Contains(':') ? st.Item.Id[(st.Item.Id.LastIndexOf(':') + 1)..] : st.Item.Id);
         return ids;
     }
 
@@ -289,6 +289,8 @@ sealed class SpyglassWindow
             if (GameItem(game, id)?.Icon is Texture2D icon) row.SetIcon(0, Kit.Icon(icon, 18));
             if (d != null && d.Items.ContainsKey(id)) row.SetCustomColor(0, Kit.Link);
             for (int i = 1; i < c.Length; i++) row.SetCustomColor(i, Kit.Dim);
+            // A chance column in the game's own rarity color, as in its drop lists.
+            if (t == _sources && Kit.Rarity(r.Chance) is Color rarity) row.SetCustomColor(3, rarity);
         }
     }
 

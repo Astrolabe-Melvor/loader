@@ -2,7 +2,7 @@
   <PropertyGroup>
     <AssemblyName>Beacon</AssemblyName>
     <RootNamespace>Astrolabe.Beacon</RootNamespace>
-    <Version>0.5.2</Version>
+    <Version>0.5.3</Version>
     <Product>Astrolabe Beacon</Product>
   </PropertyGroup>
 </Project>

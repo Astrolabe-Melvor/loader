@@ -26,6 +26,13 @@ public sealed class CourseMod : IMod
             if (PlanData.Loaded == null) PlanData.Get(ctx.Directory, ctx.Log);
             reply(SourceInfo.For(item, keys));
         });
+        // Hold asks whether a skill makes a shop item: ("item id", reply(skill, per hour)); no reply when none does.
+        Messages.Subscribe("course.makes", data =>
+        {
+            if (data is not ValueTuple<string, Action<string, double>> (string item, var reply)) return;
+            if (PlanData.Loaded == null) PlanData.Get(ctx.Directory, ctx.Log);
+            if (SourceInfo.Maker(item) is { } m) reply(m.Skill, m.PerHour);
+        });
         MoveOldData(ctx);
         _queue = new Queue(ctx.Directory, ctx.Log);
         _inbox = new Inbox(ctx.Directory, _queue, ctx.Log);

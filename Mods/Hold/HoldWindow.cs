@@ -42,7 +42,9 @@ sealed class HoldWindow
     List<Row> _rows = new();
 
     // shop
-    readonly Label _shopSummary, _offerFor, _buyDue, _buyMsg;
+    readonly Label _shopSummary, _offerFor, _buyDue, _buyMsg, _makeNote;
+    readonly Button _makeIt;
+    readonly Control _makeRow;
     readonly LineEdit _shopSearch;
     readonly OptionButton _shopShow, _shopCat, _buyRule;
     readonly SpinBox _buyKeep, _buyQty;
@@ -118,7 +120,13 @@ sealed class HoldWindow
 
         _due = Kit.Label("", null, 13, "Dim");
         _due.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        _sellRules = Kit.Btn("Sell by my rules now", () => { if (KitGame.Current is Game g) _k.SellByRules(g, auto: false); }, action: true);
+        _sellRules = Kit.Btn("Sell by my rules now", () =>
+        {
+            if (KitGame.Current is not Game g) return;
+            var due = _k.Due(g);
+            if (due.Count > 0) Messages.Publish("anchor.backup", $"before Hold sold by its rules ({due.Count} item{(due.Count == 1 ? "" : "s")})");
+            _k.SellByRules(g, auto: false);
+        }, action: true);
         _auto = Kit.Check("Sell by my rules automatically", false, on => _k.SetAuto(on), "Checked every 10 seconds while you play. Locked bank stacks are never sold.");
         bank.AddChild(Kit.Row(_due, _auto, _sellRules));
 
@@ -175,12 +183,24 @@ sealed class HoldWindow
         _down = Kit.Btn("Later", () => Move(1));
         _down.TooltipText = "Buy this one after the rule below it.";
         _buyQty = Kit.Spin(new SpinBox { MinValue = 1, MaxValue = 100_000, Value = 1, Prefix = "x", CustomMinimumSize = new Vector2(110, 0) });
-        _buyQty.ValueChanged += _ => UpdateBuyButton();
+        _buyQty.ValueChanged += _ =>
+        {
+            UpdateBuyButton();
+            Offer? o = _offers.FirstOrDefault(x => x.P.Id == _offer);
+            if (o != null) UpdateMake(o, _k.Book.Buy.GetValueOrDefault(o.P.Id));
+        };
         _buyNow = Kit.Btn("Buy", BuySelected);
         shop.AddChild(Kit.Row(_offerFor, _buyRule, _buyKeep, _saveBuy, _up, _down, Kit.Spacer(), _buyQty, _buyNow));
         _buyMsg = Kit.Label("", null, 13, "Dim");
         shop.AddChild(_buyMsg);
         _buyMsg.Visible = false;   // takes no room until there's something to say
+        // An item a skill makes can be made instead of bought: Course plans it (shows only with Course installed).
+        _makeNote = Kit.Label("", null, 13, "Dim");
+        _makeIt = Kit.Btn("Make them with Course", MakeSelected);
+        _makeIt.TooltipText = "Opens Course's planner on this item, with what your stock rule is short of (or what you'd buy). Add the steps there.";
+        _makeRow = Kit.Row(_makeNote, _makeIt);
+        _makeRow.Visible = false;
+        shop.AddChild(_makeRow);
 
         _order = new OptionButton { CustomMinimumSize = new Vector2(300, 0) };
         _order.AddItem("Cheapest first");
@@ -465,7 +485,10 @@ sealed class HoldWindow
     {
         if (_selected == null || KitGame.Current is not Game game) return;
         Row? r = _rows.FirstOrDefault(x => x.Item.Id == _selected);
-        if (r != null) _k.Sell(game, r.Item, r.Qty);
+        if (r == null || r.Locked || r.Qty <= 0) return;
+        // Anchor (when installed) backs the save up first, so a sale can be undone.
+        Messages.Publish("anchor.backup", $"before Hold sold all {r.Qty:N0} {r.Name}");
+        _k.Sell(game, r.Item, r.Qty);
     }
 
     void FillSold()
@@ -662,6 +685,7 @@ sealed class HoldWindow
             _up.Visible = _down.Visible = false;
             _buyKeep.Visible = false;
             _buyQty.Visible = false;
+            _makeRow.Visible = false;
             return;
         }
         _offerFor.Text = o.Name + (o.Kind == Kind.Item && o.Gives != null && o.PerPack > 1 ? $" ({o.PerPack:N0} {o.Gives.DisplayName} each)" : "");
@@ -692,6 +716,35 @@ sealed class HoldWindow
         if (!_buyQty.Visible) _buyQty.Value = 1;
         Say(_buyMsg, o.State == State.Locked ? o.Note : "");
         UpdateBuyButton();
+        UpdateMake(o, r);
+    }
+
+    /// <summary>For an item a skill makes: which skill, and a button to plan making it in Course instead of buying.</summary>
+    void UpdateMake(Offer o, BuyRule? r)
+    {
+        _makeRow.Visible = false;
+        if (o.Kind != Kind.Item || o.Gives == null || !Messages.HasListener("course.plan") || KitGame.Current is not Game game) return;
+        (string Skill, double PerHour)? maker = null;
+        Messages.Publish("course.makes", (o.Gives.Id, (Action<string, double>)((skill, perHour) => maker = (skill, perHour))));
+        if (maker is not { } m) return;
+        long have = Keeper.Count(game, o.Gives);
+        long amount = r != null && r.Item.Length > 0 && !r.Once && r.Keep > have ? r.Keep - have
+            : Math.Max(1, (long)_buyQty.Value * Math.Max(1, o.PerPack));
+        _makeAmount = (int)Math.Min(amount, 1_000_000);
+        string rate = m.PerHour >= 100 ? $"{m.PerHour:N0}" : $"{m.PerHour:0.#}";
+        _makeNote.Text = $"{m.Skill} makes {o.Gives.DisplayName} (about {rate} an hour at base speed).";
+        _makeIt.Text = $"Make {_makeAmount:N0} with Course";
+        _makeRow.Visible = true;
+    }
+
+    int _makeAmount;
+
+    void MakeSelected()
+    {
+        Offer? o = _offers.FirstOrDefault(x => x.P.Id == _offer);
+        if (o?.Gives == null || _makeAmount <= 0) return;
+        string id = o.Gives.Id;
+        Messages.Publish("course.plan", (id[(id.IndexOf(':') + 1)..], _makeAmount));
     }
 
     void UpdateBuyButton()
@@ -856,7 +909,9 @@ sealed class HoldWindow
         if (KitGame.Current is not Game game) return;
         int n = 0;
         long gp = 0;
-        foreach (CleanRow r in _cleanRows.Where(r => _cleanTicked.Contains(r.Bank.Item.Id)).ToList())
+        var picked = _cleanRows.Where(r => _cleanTicked.Contains(r.Bank.Item.Id)).ToList();
+        if (picked.Count > 0) Messages.Publish("anchor.backup", $"before Hold sold {picked.Count} Cleanup item{(picked.Count == 1 ? "" : "s")}");
+        foreach (CleanRow r in picked)
         {
             long got = _k.Sell(game, r.Bank.Item, r.Sell);
             if (got >= 0) { n++; gp += got; }

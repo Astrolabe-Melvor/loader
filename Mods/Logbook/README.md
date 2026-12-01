@@ -5,7 +5,8 @@ What you gained this session and how fast. Built on Astrolabe Loader. **F7** ope
 ## Tabs
 
 - **This session:** XP gained per skill, XP per hour (last 10 minutes; hover for the whole-session rate), levels gained, time to the next level at the current pace, and actions or kills. Below that, every item's net (gained less used) with a per-hour rate and worth, and each currency (GP, slayer coins) gained and spent.
-- **Notable drops:** rare drops (and, if you untick Only rare drops, items you got for the first time this session). Rare: items that came in at most once per 40 actions of what you were doing, with the rate you actually got ("about 1 in 230 kills"). "Only rare drops" hides the rest.
+- **Notable drops:** rare drops (and, if you untick Only rare drops, items you got for the first time this session). Rare: the game's own odds for what you were doing are 1 in 200 or rarer, or the item is from a thieving target's rare loot; the line shows those odds ("about 1 in 238 actions"). Opened chests and nests count too: what the game's drop list colors rare, very rare or legendary (2.5% or less), shown with that chance ("legendary: 0.17% from Eagle Nest"). Names take the game's rarity colors. Items the game gives no odds for (farming, the mill, dungeon rewards) are never called rare. "Only rare drops" hides the rest.
+- **Luck:** every drop of 2.5% a roll or less (and a thieving target's rare loot): how many times it was rolled (actions, kills, containers opened), how many came against how many the game's base odds expect, and the dry streak since the last one ("1,900 opened, 3.2× its odds"). One line adds it all up: luckier or unluckier than average.
 - **Past sessions:** the last 60 sessions by day, with their XP, levels, currencies, top items and rare drops. The newest opens by itself.
 - **Options:** the panel, and putting it back in its first spot.
 

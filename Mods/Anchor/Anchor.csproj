@@ -2,7 +2,7 @@
   <PropertyGroup>
     <AssemblyName>Anchor</AssemblyName>
     <RootNamespace>Astrolabe.Anchor</RootNamespace>
-    <Version>0.3.1</Version>
+    <Version>0.3.2</Version>
     <Product>Astrolabe Anchor</Product>
   </PropertyGroup>
 </Project>

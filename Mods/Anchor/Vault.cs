@@ -21,7 +21,8 @@ public sealed class Backup
     public string Mode { get; set; } = "";
     public int TotalLevel { get; set; }
     public long Gp { get; set; }
-    /// <summary>"timer", "launch", "manual" or "restore" (taken just before a restore).</summary>
+    /// <summary>"timer", "launch", "manual", "restore" (taken just before a restore), "update" (the last save from
+    /// before a game update) or "before" (asked for by another mod just before something big, like Hold selling).</summary>
     public string Kind { get; set; } = "";
     public string Note { get; set; } = "";
     public string Hash { get; set; } = "";
@@ -34,6 +35,8 @@ public sealed class Options
     public int EveryMinutes { get; set; } = 30;
     public int KeepAuto { get; set; } = 20;
     public int KeepDays { get; set; } = 7;
+    /// <summary>The game version at the last launch, to back up before the first run of a new one.</summary>
+    public string GameVersion { get; set; } = "";
 }
 
 /// <summary>A character Anchor knows: in the game's save list, or only in Anchor's backups (deleted from the game).</summary>
@@ -51,6 +54,9 @@ public sealed class Vault
     readonly Dictionary<Guid, List<Backup>> _lists = new();
     bool _launchDone;
     double _next = -1;
+    DateTime _lastBefore;
+    // Backups another mod asked for before something big: the newest few are kept.
+    const int KeepBefore = 10;
 
     public Options Options { get; }
     public event Action? Changed;
@@ -79,10 +85,15 @@ public sealed class Vault
         if (!_launchDone && SaveManager.StoredSaves.Count > 0)
         {
             _launchDone = true;
+            // The first launch of a new game version: the saves on disk are still the old version's (none is loaded
+            // yet), so these backups are kept like ones you make, in case the update changes something for the worse.
+            string version = GameVersionNow(), was = Options.GameVersion;
+            bool updated = version.Length > 0 && was.Length > 0 && version != was;
             int n = 0;
             foreach (Guid id in SaveManager.StoredSaves.Keys.ToList())
-                if (TakeBackup(id, "launch", "", out _) == null) n++;
-            if (n > 0) { _log($"Backed up {n} save{(n == 1 ? "" : "s")} at launch"); Changed?.Invoke(); }
+                if (TakeBackup(id, updated ? "update" : "launch", updated ? $"before game {version} (from {was})" : "", out _) == null) n++;
+            if (n > 0) { _log($"Backed up {n} save{(n == 1 ? "" : "s")} at launch" + (updated ? $", before game update {was} to {version}" : "")); Changed?.Invoke(); }
+            if (version.Length > 0 && version != was) { Options.GameVersion = version; SaveOptions(); }
         }
 
         // The open character, on the timer. The save file is what the game last wrote (it saves every few seconds).
@@ -91,6 +102,27 @@ public sealed class Vault
         if (now < _next) return;
         _next = now + Options.EveryMinutes * 60;
         if (TakeBackup(active, "timer", "", out _) == null) Changed?.Invoke();
+    }
+
+    static string GameVersionNow()
+    {
+        try { return Godot.ProjectSettings.GetSetting("application/config/version").AsString(); }
+        catch { return ""; }
+    }
+
+    /// <summary>
+    /// Backs up the open character because another mod is about to do something big (Hold selling a stack, or what
+    /// your rules sell). Once a minute at most: the first backup is from before all of them. The newest
+    /// <see cref="KeepBefore"/> are kept.
+    /// </summary>
+    public void Before(string what)
+    {
+        if (KitGame.Current == null || GameAccess.IsComputingOffline || ActiveId() is not Guid id) return;
+        if (DateTime.Now - _lastBefore < TimeSpan.FromMinutes(1)) return;
+        string? why = TakeBackup(id, "before", what, out _);
+        if (why != null) { _log($"Could not back up before \"{what}\": {why}"); return; }
+        _lastBefore = DateTime.Now;
+        Changed?.Invoke();
     }
 
     static System.Reflection.PropertyInfo? s_activeProp;
@@ -146,6 +178,21 @@ public sealed class Vault
 
     void SaveList(Guid id) => Write(Path.Combine(Dir(id), "index.json"), Backups(id));
 
+    /// <summary>The character's save as it is now: total level, GP and when it was saved (null when there is none).</summary>
+    public (int TotalLevel, long Gp, DateTime Saved)? Current(Guid id)
+    {
+        try
+        {
+            if (!SaveManager.StoredSaves.TryGetValue(id, out StoredSaves? saves) || !saves.HasSave) return null;
+            var (source, save) = saves.GetMostRecentSave();
+            SaveHeader header = save.Header;
+            string text = source.GetSaveStringForId(id);
+            if (!string.IsNullOrEmpty(text) && SaveManager.TryGetHeaderFromSaveString(text, out SaveHeader? fresh) && fresh != null) header = fresh;
+            return (header.TotalLevel, header.GP, header.Timestamp.ToLocalTime());
+        }
+        catch { return null; }
+    }
+
     /// <summary>Backs up a save. Returns null when a backup was written, otherwise why not
     /// (automatic backups skip a save that has not changed since the last backup).</summary>
     public string? TakeBackup(Guid id, string kind, string note, out Backup? made)
@@ -190,8 +237,8 @@ public sealed class Vault
         return null;
     }
 
-    /// <summary>Keeps the newest automatic backups, plus the newest one of each of the last few days.
-    /// Backups you made (and the ones taken before a restore) are never pruned.</summary>
+    /// <summary>Keeps the newest automatic backups, plus the newest one of each of the last few days, and the newest
+    /// few taken for another mod. Backups you made (and ones before a restore or a game update) are never pruned.</summary>
     void Prune(Guid id)
     {
         var list = Backups(id);
@@ -200,6 +247,7 @@ public sealed class Vault
         DateTime since = DateTime.Today.AddDays(-Options.KeepDays);
         foreach (var day in autos.Where(b => b.Time >= since).GroupBy(b => b.Time.Date)) keep.Add(day.First());
         foreach (Backup b in autos.Where(b => !keep.Contains(b)).ToList()) Remove(id, b);
+        foreach (Backup b in list.Where(b => b.Kind == "before").Skip(KeepBefore).ToList()) Remove(id, b);
     }
 
     void Remove(Guid id, Backup b)
@@ -251,6 +299,8 @@ public sealed class Vault
         }
         catch (Exception e) { return "Restore failed: " + e.Message; }
         _log($"Restored {b.Character} from {b.Time:yyyy-MM-dd HH:mm}");
+        // The character went back in time: Logbook ends its session so it doesn't count the difference.
+        Messages.Publish("anchor.restored", (h.CharacterName, b.Time));
         Changed?.Invoke();
         return "";
     }

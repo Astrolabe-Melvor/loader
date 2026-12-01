@@ -17,15 +17,22 @@ static class Toolbelt
 {
     public sealed record Need(ToolbeltItemEquippedCondition Condition, string Skill, long Have);
 
-    /// <summary>The action's requirement groups: on the action itself and on its recipe.</summary>
-    static IEnumerable<ConditionGroup> Groups(object data)
+    // The same requirement groups the lock check uses: the action, its recipe, and its place. The Mage Tower itself
+    // needs the Fire Wizard Hat and Robes in the Thieving toolbelt, not its targets; looking only at the target missed it.
+    static IEnumerable<ConditionGroup> Groups(Game game, ActionRef r) => Catalog.Groups(game, r);
+
+    /// <summary>Toolbelt items the action needs, met or not.</summary>
+    public static List<ToolbeltItemEquippedCondition> Needs(Game game, ActionRef r)
     {
-        foreach (object? o in new[] { data, data.GetType().GetProperty("Recipe")?.GetValue(data) })
+        var list = new List<ToolbeltItemEquippedCondition>();
+        try
         {
-            if (o == null) continue;
-            foreach (string p in new[] { "Requirements", "UnlockRequirements" })
-                if (o.GetType().GetProperty(p)?.GetValue(o) is ConditionGroup g) yield return g;
+            foreach (ConditionGroup g in Groups(game, r))
+                foreach (Condition c in g.Conditions)
+                    if (c is ToolbeltItemEquippedCondition t && list.All(n => n.Item != t.Item)) list.Add(t);
         }
+        catch { }
+        return list;
     }
 
     /// <summary>
@@ -34,34 +41,15 @@ static class Toolbelt
     /// </summary>
     public static bool UsesConsumable(Game game, ActionRef r)
     {
-        object? data = Catalog.DataOf(game, r);
-        if (data == null) return false;
-        try
-        {
-            foreach (ConditionGroup g in Groups(data))
-                foreach (Condition c in g.Conditions)
-                    if (c is ToolbeltItemEquippedCondition t && Belts.IsConsumable(t.Item)) return true;
-        }
-        catch { }
-        return false;
+        return Needs(game, r).Any(t => Belts.IsConsumable(t.Item));
     }
 
-    /// <summary>True when every unmet requirement of the action is a toolbelt item.</summary>
+    /// <summary>True when every unmet requirement of the action (its place's included) is a toolbelt item.</summary>
     public static bool OnlyBelt(object key)
     {
-        try
-        {
-            foreach (object? o in new[] { key, key.GetType().GetProperty("Recipe")?.GetValue(key) })
-            {
-                if (o == null) continue;
-                foreach (string p in new[] { "Requirements", "UnlockRequirements" })
-                    if (o.GetType().GetProperty(p)?.GetValue(o) is GamesByMalcs.Melvor2.Conditions.ConditionGroup g
-                        && g.Conditions.Any(c => !c.IsMet && c is not GamesByMalcs.Melvor2.Components.Toolbelt.Conditions.ToolbeltItemEquippedCondition))
-                        return false;
-            }
-        }
+        if (Catalog.QuestOnly(key)) return false;
+        try { return !Catalog.Groups(new[] { key }).Any(g => g.Conditions.Any(c => !c.IsMet && c is not ToolbeltItemEquippedCondition)); }
         catch { return false; }
-        return true;
     }
 
     /// <summary>
@@ -80,16 +68,8 @@ static class Toolbelt
     public static List<Need> Missing(Game game, ActionRef r)
     {
         var list = new List<Need>();
-        object? data = Catalog.DataOf(game, r);
-        if (data == null) return list;
-        try
-        {
-            foreach (ConditionGroup g in Groups(data))
-                foreach (Condition c in g.Conditions)
-                    if (c is ToolbeltItemEquippedCondition t && !t.IsMet && list.All(n => n.Condition.Item != t.Item))
-                        list.Add(new Need(t, t.Component.Entity.DisplayName.ToString(), Queue.BankCount(game, t.Item.Id)));
-        }
-        catch { }
+        foreach (ToolbeltItemEquippedCondition t in Needs(game, r))
+            if (!t.IsMet) list.Add(new Need(t, t.Component.Entity.DisplayName.ToString(), Queue.BankCount(game, t.Item.Id)));
         return list;
     }
 

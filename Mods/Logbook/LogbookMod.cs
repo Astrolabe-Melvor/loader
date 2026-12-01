@@ -1,3 +1,4 @@
+using System;
 using Godot;
 using MelvorModLoader;
 using Astrolabe.UI;
@@ -20,6 +21,11 @@ public sealed class LogbookMod : IMod
         _panel = new LogPanel(_tracker);
         _panel.Clicked += () => { EnsureWindow(); _window!.Toggle(); };
         _tracker.Changed += () => _panel.Update();
+        // Anchor restored a backup: that character's session ends, so the rollback isn't counted.
+        Messages.Subscribe("anchor.restored", d =>
+        {
+            if (d is ValueTuple<string, DateTime> (string who, DateTime to)) _tracker.Restored(who, to);
+        });
 
         ctx.Frame += () =>
         {

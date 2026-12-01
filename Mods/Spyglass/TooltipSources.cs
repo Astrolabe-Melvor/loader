@@ -28,6 +28,7 @@ sealed class TooltipSources
     static readonly PropertyInfo? s_panel = typeof(ItemInfoTooltip).GetProperty("ItemInfo", Hidden);
     static readonly PropertyInfo? s_item = typeof(ItemInfoPanel).GetProperty("Item", Hidden);
     static readonly PropertyInfo? s_stack = typeof(ItemInfoPanel).GetProperty("ItemStack", Hidden);
+    static readonly PropertyInfo? s_stats = typeof(ItemInfoTooltip).GetProperty("ItemStatsContainer", Hidden);
     const int MaxLines = 5, IconSize = 18;
 
     /// <summary>When the lines show: "always", "shift" (only while Shift is held) or "off".</summary>
@@ -93,6 +94,8 @@ sealed class TooltipSources
         // The game binds the item before it shows the tooltip; read it once the frame is done.
         t.ShownForTarget += (_, _) => Callable.From(() => Shown(t)).CallDeferred();
         t.TooltipHidden += (_, _) => { if (_shown == t) Hide(); };
+        // The game moves its tooltip after the frame starts; follow it the moment it moves, not a frame late.
+        t.ContentRepositioned += (_, _) => { if (_shown == t && _following) Follow(); };
         t.TreeExiting += () => { _hooked.Remove(id); if (_shown == t) Hide(); };
     }
 
@@ -131,8 +134,10 @@ sealed class TooltipSources
     }
 
     /// <summary>
-    /// Keeps the panel joined to the bottom of the tooltip (it moves with the mouse), the same width, or on top of it
-    /// when there is no room below. In "shift" mode it shows only while Shift is held.
+    /// Keeps the panel joined to the bottom of the item's own box in the tooltip (it moves with the mouse), the same
+    /// width. The stats the game adds beside it (Shift on gear) are left alone: the panel goes under the item box, or
+    /// under the whole tooltip if that would cover them, or on top when there is no room below. In "shift" mode it shows
+    /// only while Shift is held.
     /// </summary>
     void Follow()
     {
@@ -148,17 +153,41 @@ sealed class TooltipSources
             if (content is PanelContainer && content.GetThemeStylebox("panel") is StyleBox frame) _box.AddThemeStyleboxOverride("panel", frame);
         }
         bool show = Mode == "always" || Mode == "shift" && Input.IsKeyPressed(Key.Shift);
-        Transform2D xf = content.GetGlobalTransformWithCanvas();
-        Vector2 scale = xf.Scale, at = xf.Origin, size = content.Size * scale;
+        Control? stats = s_stats?.GetValue(t) as Control;
+        if (stats != null && !stats.IsVisibleInTree()) stats = null;
+        Control anchor = Anchor(t, content, stats);
+        Rect2 item = Global(anchor), whole = Global(content);
+        Vector2 scale = anchor.GetGlobalTransformWithCanvas().Scale;
         _box.Scale = scale;
-        if (Math.Abs(_box.Size.X - content.Size.X) > 0.5f) { _box.CustomMinimumSize = new Vector2(content.Size.X, 0); _box.Size = new Vector2(content.Size.X, 0); }
+        if (Math.Abs(_box.Size.X - anchor.Size.X) > 0.5f) { _box.CustomMinimumSize = new Vector2(anchor.Size.X, 0); _box.Size = new Vector2(anchor.Size.X, 0); }
         _box.ResetSize();
         Vector2 box = _box.Size * scale;
         Vector2 screen = _box.GetViewportRect().Size;
-        float y = at.Y + size.Y;
-        if (y + box.Y > screen.Y) y = at.Y - box.Y;
-        _box.Position = new Vector2(at.X, Mathf.Max(0, y)).Round();
+        Rect2? beside = stats != null ? (Rect2?)Global(stats) : null;
+        float y = Mathf.Clamp(item.End.Y, 0, Mathf.Max(0, screen.Y - box.Y));
+        foreach (float at in new[] { item.End.Y, whole.End.Y, item.Position.Y - box.Y, whole.Position.Y - box.Y })
+        {
+            if (at < 0 || at + box.Y > screen.Y) continue;
+            if (beside is Rect2 b && new Rect2(item.Position.X, at, box).Intersects(b)) continue;
+            y = at;
+            break;
+        }
+        _box.Position = new Vector2(item.Position.X, y).Round();
         _box.Visible = show;
+    }
+
+    static Rect2 Global(Control c)
+    {
+        Transform2D xf = c.GetGlobalTransformWithCanvas();
+        return new Rect2(xf.Origin, c.Size * xf.Scale);
+    }
+
+    /// <summary>The box holding the item's own details: the largest part of the tooltip around it that leaves out the stats.</summary>
+    static Control Anchor(ItemInfoTooltip t, Control content, Control? stats)
+    {
+        if (s_panel?.GetValue(t) is not Control a || !a.IsVisibleInTree() || (a != content && !content.IsAncestorOf(a))) return content;
+        while (a != content && a.GetParent() is Control p && !(stats != null && p.IsAncestorOf(stats))) a = p;
+        return a;
     }
 
     // ---- the lines ----
@@ -198,8 +227,17 @@ sealed class TooltipSources
                 _lines.AddImage(Kit.Icon(icon, IconSize) ?? icon, IconSize, IconSize);
                 _lines.AddText("  ");
             }
+            var (text, odds) = Line(x.Ref);
             _lines.PushColor(x.Open ? Kit.Text : Kit.Dim);
-            _lines.AddText(Line(x.Ref));
+            _lines.AddText(text);
+            if (odds.Length > 0)
+            {
+                // The chance in the game's own rarity color, as in its drop lists (locked ways stay dim).
+                _lines.AddText(", ");
+                _lines.PushColor(x.Open ? Kit.Rarity(x.Ref.Chance) ?? Kit.Text : Kit.Dim);
+                _lines.AddText(odds);
+                _lines.Pop();
+            }
             _lines.Pop();
             if (!x.Open && x.Needs.Length > 0)
             {
@@ -231,21 +269,21 @@ sealed class TooltipSources
 
     static string Rate(double perHour) => perHour >= 100 ? $"{perHour:N0}" : perHour >= 10 ? $"{perHour:0}" : $"{perHour:0.#}";
 
-    /// <summary>One way to get it, short: the place, the monster, or the skill and how many it makes.</summary>
-    static string Line(Ref r)
+    /// <summary>One way to get it, short: the place, the monster, or the skill and how many it makes; and its chance.</summary>
+    static (string Text, string Odds) Line(Ref r)
     {
         string chance = SpyglassWindow.Chance(r.Chance);
-        string odds = chance.Length > 0 && chance != "always" ? ", " + chance : "";
+        string odds = chance.Length > 0 && chance != "always" ? chance : "";
         string amount = r.Min is double lo ? (r.Max is double hi && hi > lo ? $"{lo:0} to {hi:0}" : $"{lo:0}") : "";
         return r.Type switch
         {
-            "ShopPurchase" => "Shop" + (amount.Length > 0 && amount != "1" ? $", {amount} at a time" : ""),
-            "Quest" => $"Quest: {r.Name}",
-            "Item" => $"Opened from {r.Name}{odds}",
-            "Dungeon" => $"{r.Name} (dungeon){odds}",
-            "Enemy" => r.Name + odds,
-            _ when Lookup.Kind(r).StartsWith("Made with") => (r.Skill.Length > 0 ? r.Skill : "Made") + (amount.Length > 0 ? $", makes {amount}" : ""),
-            _ => r.Name + odds,
+            "ShopPurchase" => ("Shop" + (amount.Length > 0 && amount != "1" ? $", {amount} at a time" : ""), ""),
+            "Quest" => ($"Quest: {r.Name}", ""),
+            "Item" => ($"Opened from {r.Name}", odds),
+            "Dungeon" => ($"{r.Name} (dungeon)", odds),
+            "Enemy" => (r.Name, odds),
+            _ when Lookup.Kind(r).StartsWith("Made with") => ((r.Skill.Length > 0 ? r.Skill : "Made") + (amount.Length > 0 ? $", makes {amount}" : ""), ""),
+            _ => (r.Name, odds),
         };
     }
 
@@ -287,7 +325,7 @@ sealed class TooltipSources
             Control? h = ((SceneTree)Engine.GetMainLoop()).Root.GetViewport().GuiGetHoveredControl();
             for (Node? n = h; n != null; n = n.GetParent())
             {
-                if (n is ItemStackButton b && b.Stack is { IsPlaceholder: false } st) return st.Item;
+                if (n is ItemStackButton b && b.Stack?.Item is { } held) return held;   // an empty placeholder slot still names its item
                 foreach (Node c in n.GetChildren())
                     if (c is ServiceLocatedItemTooltip bind && bind.Labelling == n && (bind.ItemStack?.Item ?? bind.Item) is Item it)
                         return it;

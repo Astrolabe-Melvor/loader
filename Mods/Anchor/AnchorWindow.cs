@@ -131,6 +131,8 @@ sealed class AnchorWindow
         "timer" => "timer",
         "launch" => "game start",
         "restore" => "before a restore",
+        "update" => "before a game update",
+        "before" => "before a sale",
         _ => "by you",
     };
 
@@ -165,7 +167,8 @@ sealed class AnchorWindow
         _backup.Disabled = !who.InGame;
         _backup.TooltipText = who.InGame ? "" : "This character is not in the game's save list; restore a backup to bring it back.";
         _summary.Text = list.Count == 0 ? "No backups yet." : $"{list.Count} backup{(list.Count == 1 ? "" : "s")}, newest {Ago(list[0].Time)}.";
-        _schedule.Text = $"Automatic: when the game starts, and every {_v.Options.EveryMinutes} min while this character is open."
+        _schedule.Text = $"Automatic: when the game starts, and every {_v.Options.EveryMinutes} min while this character is open. "
+            + "Kept apart: the last save before a game update, and one before Hold sells by hand (the last 10)."
             + (inGame ? " Restoring works from the title screen." : "");
 
         // Automatic backups past the newest few are the ones kept as each day's backup.
@@ -208,6 +211,24 @@ sealed class AnchorWindow
             t.SetCustomColor(1, Kit.Dim);
         }
         Select(_sel?.File);
+    }
+
+    /// <summary>" You'd lose 3 levels and 12.4k GP made since then.": what going back to <paramref name="b"/> undoes.</summary>
+    static string Loss((int TotalLevel, long Gp, DateTime Saved)? now, Backup b)
+    {
+        if (now is not { } c) return "";
+        int lv = c.TotalLevel - b.TotalLevel;
+        long gp = c.Gp - b.Gp;
+        var lose = new List<string>();
+        var gain = new List<string>();
+        if (lv != 0) (lv > 0 ? lose : gain).Add($"{Math.Abs(lv)} level{(Math.Abs(lv) == 1 ? "" : "s")}");
+        if (gp != 0) (gp > 0 ? lose : gain).Add($"{Num(Math.Abs(gp))} GP");
+        string saved = $" Its save now: level {c.TotalLevel:N0}, {Num(c.Gp)} GP, from {c.Saved:MMM d, HH:mm}.";
+        if (lose.Count == 0 && gain.Count == 0) return saved + " Same level and GP as the backup.";
+        string text = saved;
+        if (lose.Count > 0) text += $" You'd lose {string.Join(" and ", lose)} made since then.";
+        if (gain.Count > 0) text += $" You'd get back {string.Join(" and ", gain)}.";
+        return text;
     }
 
     /// <summary>"+1 level, +600 GP": how far this backup is from the one before it.</summary>
@@ -259,13 +280,13 @@ sealed class AnchorWindow
         Character? who = Who;
         Backup? b = _sel;
         if (who == null || b == null) return;
-        // Two clicks: the first arms it for 5 seconds.
+        // Two clicks: the first arms it for 10 seconds, with what going back would undo.
         double now = Time.GetTicksMsec() / 1000.0;
         if (now > _confirmUntil)
         {
-            _confirmUntil = now + 5;
+            _confirmUntil = now + 10;
             _restore.Text = "Click again to restore";
-            _msg.Text = $"This replaces {who.Name}'s save with the one from {b.Time:MMM d, HH:mm}. The current save is backed up first, so you can undo it.";
+            _msg.Text = $"This replaces {who.Name}'s save with the one from {b.Time:MMM d, HH:mm}.{Loss(_v.Current(who.Id), b)} The current save is backed up first, so you can undo it.";
             _msg.Modulate = Kit.Gold;
             return;
         }

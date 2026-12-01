@@ -1,5 +1,6 @@
 using Godot;
 using MelvorModLoader;
+using Astrolabe.UI;
 
 namespace Astrolabe.Anchor;
 
@@ -14,6 +15,8 @@ public sealed class AnchorMod : IMod
     {
         _vault = new Vault(ctx.Directory, ctx.Log);
         _entry = ctx.AddWindow("Anchor", Toggle, Key.F4);
+        // Another mod about to do something big (Hold selling) asks for a backup first: "anchor.backup" with what it is.
+        Messages.Subscribe("anchor.backup", d => { if (d is string what) _vault?.Before(what); });
         _entry.Changed += () => _window?.SetKeyLabel(_entry.KeyLabel);
         ctx.Frame += () =>
         {

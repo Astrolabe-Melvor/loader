@@ -309,7 +309,9 @@ static class Finesse
         var any = Catalog.AnyAction(game);
         if (any == null) yield break;
         foreach (var st in any.Inventory.Stacks)
-            if (!st.IsPlaceholder && st.Quantity > 0 && st.Item.Capabilities.TryGet<FoodCapability>(out FoodCapability? f) && f != null)
+            // Not IsPlaceholder: that is the bank's "keep the slot when it runs out" toggle, and a stack can have it on and
+            // still hold food (a player's whole food supply was missed that way).
+            if (st.Quantity > 0 && st.Item.Capabilities.TryGet<FoodCapability>(out FoodCapability? f) && f != null)
                 yield return (st.Item, f);
     }
 

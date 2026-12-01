@@ -13,16 +13,20 @@ namespace Astrolabe.Logbook;
 /// <summary>F7: this session's XP, items and currencies, notable drops, past sessions, options.</summary>
 sealed class LogWindow
 {
-    static readonly string[] s_tabs = { "This session", "Notable drops", "Past sessions", "Options" };
+    static readonly string[] s_tabs = { "This session", "Notable drops", "Luck", "Past sessions", "Options" };
+    // Saved window sizes per tab keep their old names, so adding Luck didn't shift them.
+    static readonly string[] s_pages = { "tab0", "tab1", "luck", "tab2", "tab3" };
+    const int LuckTab = 2, PastTab = 3, OptionsTab = 4;
 
     readonly Tracker _t;
     readonly KitWindow _win;
-    readonly Button[] _tabButtons = new Button[4];
-    readonly Control[] _panels = new Control[4];
+    readonly Button[] _tabButtons = new Button[5];
+    readonly Control[] _panels = new Control[5];
     int _tab;
 
     readonly Label _head, _money, _away;
-    readonly Tree _skills, _items, _drops;
+    readonly Tree _skills, _items, _drops, _luck;
+    readonly Label _luckHead;
     readonly CheckBox _rareOnly, _panelOn;
     readonly Tree _pastList;
     readonly Label _pastText;
@@ -71,12 +75,22 @@ sealed class LogWindow
         _rareOnly = Kit.Check("Only rare drops", false, on => { _t.SetOption(o => o.RareOnly = on); Refresh(); },
             "Untick to also list each item the first time it comes in this session");
         drops.AddChild(Kit.Row(_rareOnly, Kit.Spacer(),
-            Kit.Label("Rare: came in at most once per 40 actions of what you were doing. First: not seen before this session.", null, 12, "Dim")));
+            Kit.Label("Rare: 1 in 200 or rarer by the game's own odds for what you were doing, or 2.5% or less from opening a chest or a nest, in the game's own rarity colors. First: not seen before this session.", null, 12, "Dim")));
         _drops = Table(new[] { "Time", "Item", "Amount", "Why it is here" }, new[] { 120, 300, 90, 330 }, 430);
         drops.AddChild(_drops);
 
+        // ---- luck ----
+        var luck = Panel(LuckTab);
+        _luckHead = Kit.Label("", null, 14);
+        luck.AddChild(_luckHead);
+        luck.AddChild(Wrapped("Every drop of 2.5% a roll or less (what the game colors rare, very rare or legendary), and a thieving target's rare loot: "
+            + "how many times it was rolled (each action, kill or container opened), how many came, how many were expected at the game's base odds, "
+            + "and how long since the last one. Bonuses that raise drop chances make you look luckier than you are."));
+        _luck = Table(new[] { "Item", "From", "Chance", "Got", "Expected", "Since the last one" }, new[] { 230, 190, 150, 60, 80, 230 }, 380);
+        luck.AddChild(_luck);
+
         // ---- past sessions ----
-        var past = Panel(2);
+        var past = Panel(PastTab);
         _pastList = new Tree { Columns = 2, HideRoot = true, SelectMode = Tree.SelectModeEnum.Row, CustomMinimumSize = new Vector2(360, 430) };
         _pastList.SetColumnExpand(0, false);
         _pastList.SetColumnCustomMinimumWidth(0, 70);
@@ -92,7 +106,7 @@ sealed class LogWindow
         past.AddChild(Kit.Row(_pastList, _pastText));
 
         // ---- options ----
-        var opts = Panel(3);
+        var opts = Panel(OptionsTab);
         _panelOn = Kit.Check("Show a small panel with your XP and GP per hour", false, on => _t.SetOption(o => o.Panel = on));
         opts.AddChild(Kit.WithHint(_panelOn, "Drag it anywhere; \"–\" folds it, a click opens Logbook."));
         opts.AddChild(Kit.Indent(Kit.Row(Kit.Btn("Put the panel back in its first spot", () => _t.SetOption(o => { o.PanelX = o.PanelY = -1; o.PanelMin = false; }))), 28));
@@ -119,16 +133,20 @@ sealed class LogWindow
             }),
             ("Notable drops", new[]
             {
-                new TourStep("Notable drops", "Rare drops (at most 1 in 40 actions of what you were doing). Untick Only rare drops to also see each item the first time it comes in this session. Beacon can chime on rare drops.", () => _drops, () => Show(1)),
+                new TourStep("Notable drops", "Rare drops: 1 in 200 or rarer by the game's own drop odds for what you were doing, or from a thieving target's rare loot, and what the game colors rare or rarer in a chest or nest you open. Untick Only rare drops to also see each item the first time it comes in this session. Beacon can chime on rare drops.", () => _drops, () => Show(1)),
+            }),
+            ("Luck", new[]
+            {
+                new TourStep("Luck", "Your rare drops against what the game's odds say you should have by now, and the dry streaks: how many actions, kills or openings since each last came.", () => _luck, () => Show(LuckTab)),
             }),
             ("Past sessions", new[]
             {
-                new TourStep("Sessions by day", "The last 60 sessions, kept between game runs, in days that fold (click one). The day's line has its total XP.", () => _pastList, () => Show(2)),
-                new TourStep("What a session earned", "The newest opens by itself; click another to see its XP, gold, most gained items and rare drops.", () => _pastText, () => Show(2)),
+                new TourStep("Sessions by day", "The last 60 sessions, kept between game runs, in days that fold (click one). The day's line has its total XP.", () => _pastList, () => Show(PastTab)),
+                new TourStep("What a session earned", "The newest opens by itself; click another to see its XP, gold, most gained items and rare drops.", () => _pastText, () => Show(PastTab)),
             }),
             ("Options", new[]
             {
-                new TourStep("The XP panel", "A small panel with your XP and GP per hour while you play. Drag it anywhere; the button puts it back.", () => _panelOn, () => Show(3)),
+                new TourStep("The XP panel", "A small panel with your XP and GP per hour while you play. Drag it anywhere; the button puts it back.", () => _panelOn, () => Show(OptionsTab)),
             }));
     }
 
@@ -178,8 +196,8 @@ sealed class LogWindow
             _panels[i].Visible = i == which;
             _tabButtons[i].SetPressedNoSignal(i == which);
         }
-        _win.SetPage("tab" + which);
-        if (which == 2) RefreshPast();
+        _win.SetPage(s_pages[which]);
+        if (which == PastTab) RefreshPast();
         else Refresh();
     }
 
@@ -189,7 +207,7 @@ sealed class LogWindow
         double now = Time.GetTicksMsec() / 1000.0;
         if (now < _next) return;
         _next = now + 2;
-        if (_tab != 2) Refresh();
+        if (_tab != PastTab) Refresh();
     }
 
     // ---- formatting ----
@@ -233,6 +251,7 @@ sealed class LogWindow
         if (_tab == 0) FillSkills(s, game);
         if (_tab == 0) FillItems(s, game);
         if (_tab == 1) FillDrops(s, game);
+        if (_tab == LuckTab) FillLuck(s, game);
         _away.Text = s.LastAway == null ? "" : "Last time away: " + AwayText(s, s.LastAway);
     }
 
@@ -310,6 +329,15 @@ sealed class LogWindow
         Kit.FitRows(_items, 90, 330);
     }
 
+    // The colors the game gives item names in its drop lists.
+    static Color TierColor(string tier) => tier switch
+    {
+        "Rare" => Kit.Rare,
+        "Very rare" => Kit.VeryRare,
+        "Legendary" => Kit.Legendary,
+        _ => Kit.Gold,
+    };
+
     void FillDrops(Session s, Game? game)
     {
         var list = Enumerable.Reverse(s.Drops).Where(d => d.Rare || !_t.Options.RareOnly).ToList();
@@ -324,7 +352,7 @@ sealed class LogWindow
             r.SetText(2, Num(d.Qty));
             r.SetText(3, d.Why);
             r.SetCustomColor(3, d.Rare ? Kit.Gold : Kit.Dim);
-            if (d.Rare) r.SetCustomColor(1, Kit.Gold);
+            if (d.Rare) r.SetCustomColor(1, TierColor(d.Tier));
         }
         if (list.Count == 0)
         {
@@ -333,6 +361,60 @@ sealed class LogWindow
             r.SetText(1, "Nothing yet.");
             r.SetCustomColor(1, Kit.Dim);
         }
+    }
+
+    // ---- luck ----
+
+    /// <summary>One line: rare drops so far against what the odds expect.</summary>
+    public static string? LuckText(Session s)
+    {
+        var lines = s.Luck.Values.Where(l => l.Rolls > 0).ToList();
+        if (lines.Count == 0) return null;
+        double got = lines.Sum(l => l.Drops), expected = lines.Sum(l => l.Expected());
+        if (expected < 0.5) return $"{Num(Math.Round(got))} rare drops so far, {expected:0.##} expected: too few rolls to tell yet.";
+        double r = got / expected;
+        string word = r >= 1.25 ? "luckier than average" : r <= 0.8 ? "unluckier than average" : "about average";
+        return $"{Num(Math.Round(got))} rare drops against {expected:0.#} expected: {word} ({r:0.##}×).";
+    }
+
+    static string Chance(double p) =>
+        p >= 0.01 ? $"{p * 100:0.##}%" : $"{p * 100:0.###}% (1 in {Math.Round(1 / p):N0})";
+
+    void FillLuck(Session s, Game? game)
+    {
+        _luckHead.Text = LuckText(s) ?? "No rare drops rolled yet this session.";
+        var list = s.Luck.Values.Where(l => l.Rolls > 0)
+            .OrderByDescending(l => l.Drops > 0).ThenByDescending(l => l.Expected()).ToList();
+        TreeItem[] rows = Kit.Rows(_luck, Math.Max(1, list.Count));
+        for (int i = 0; i < list.Count; i++)
+        {
+            LuckLine l = list[i];
+            TreeItem r = rows[i];
+            double expected = l.Expected();
+            r.SetText(0, l.Name);
+            r.SetIcon(0, ItemIcon(game, l.Item));
+            r.SetCustomColor(0, TierColor(Tracker.Tier(l.P)));
+            r.SetText(1, l.Source);
+            r.SetText(2, Chance(l.P));
+            double got = Math.Round(l.Drops, 1);
+            r.SetText(3, Math.Abs(got - Math.Round(got)) < 0.05 ? $"{got:N0}" : $"~{got:0.#}");
+            r.SetCustomColor(3, expected >= 0.5 && l.Drops >= expected * 1.25 ? Kit.Good : expected >= 1 && l.Drops <= expected * 0.8 ? Kit.Bad : Kit.Text);
+            r.SetText(4, expected < 10 ? $"{expected:0.##}" : $"{expected:N0}");
+            // How many times its odds the dry streak has run: 3 means three times as long as one usually takes.
+            double dry = l.Since * l.P;
+            string since = l.Drops <= 0 ? $"none in {Num(l.Since)} {l.Unit}" : $"{Num(l.Since)} {l.Unit}";
+            if (dry >= 1) since += $", {dry:0.#}× its odds";
+            r.SetText(5, since);
+            r.SetCustomColor(5, dry >= 3 ? Kit.Bad : dry >= 1 ? Kit.Text : Kit.Dim);
+        }
+        if (list.Count == 0)
+        {
+            TreeItem r = rows[0];
+            for (int c = 0; c < _luck.Columns; c++) { r.SetText(c, ""); r.SetIcon(c, null); }
+            r.SetText(0, "Nothing yet. Thieving, fishing, combat, opening nests and chests all roll rare drops.");
+            r.SetCustomColor(0, Kit.Dim);
+        }
+        Kit.FitRows(_luck, 90, 380);
     }
 
     static string AwayText(Session s, Away a)
@@ -396,6 +478,8 @@ sealed class LogWindow
         if (top.Count > 0) { lines.Add(""); lines.Add("Most gained: " + string.Join(", ", top) + "."); }
         var rare = p.Drops.Where(d => d.Rare).Select(d => p.NameOf(d.Item)).Distinct().ToList();
         if (rare.Count > 0) lines.Add("Rare drops: " + string.Join(", ", rare) + ".");
+        if (LuckText(p) is string luckText) lines.Add("Luck: " + luckText);
+        if (p.Ended.Length > 0) lines.Add($"Ended by {p.Ended}: the save went back to then, so the next session starts from there.");
         if (p.LastAway != null) { lines.Add(""); lines.Add("Time away caught up during this session: " + AwayText(p, p.LastAway)); }
         _pastText.Text = string.Join("\n", lines);
         _pastText.AddThemeColorOverride("font_color", Kit.Text);

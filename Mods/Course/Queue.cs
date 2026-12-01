@@ -677,6 +677,62 @@ sealed class Queue
             foreach (Step st in State.Steps.Where(x => x.Group == g)) { st.Group = ""; st.GroupName = ""; }
     });
 
+    /// <summary>
+    /// Makes the steps one group, in their order, where the first of them is (never inside another group). A step taken
+    /// from another group leaves it; the rest of that group stays together. Returns where they ended up.
+    /// </summary>
+    public List<int> GroupTogether(IReadOnlyCollection<int> rows)
+    {
+        var picked = rows.Where(i => i >= 0 && i < State.Steps.Count).Distinct().OrderBy(i => i).ToList();
+        var result = new List<int>();
+        if (picked.Count < 2) return result;
+        Change($"group {picked.Count} steps", () =>
+        {
+            var steps = picked.Select(i => State.Steps[i]).ToList();
+            foreach (int i in Enumerable.Reverse(picked)) State.Steps.RemoveAt(i);
+            int at = Snap(State.Steps, picked[0], up: true);
+            AsGroup(steps, $"{Label(steps[^1])}, {steps[^1].GoalText()}");
+            State.Steps.InsertRange(at, steps);
+            result.AddRange(Enumerable.Range(at, steps.Count));
+            DropLoneGroups();
+        });
+        return result;
+    }
+
+    /// <summary>
+    /// Takes one step out of its group: it stays put when it is the group's first or last step, and goes right after
+    /// the group from the middle (a group stays in one piece). Returns where it ended up.
+    /// </summary>
+    public int TakeOut(int row)
+    {
+        int result = row;
+        if (row < 0 || row >= State.Steps.Count || State.Steps[row].Group.Length == 0) return result;
+        Change("take a step out of its group", () =>
+        {
+            Step s = State.Steps[row];
+            string g = s.Group;
+            var rows = GroupRows(g);
+            s.Group = "";
+            s.GroupName = "";
+            if (row != rows[0] && row != rows[^1])
+            {
+                State.Steps.RemoveAt(row);
+                int last = State.Steps.FindLastIndex(x => x.Group == g);
+                State.Steps.Insert(last + 1, s);
+                result = last + 1;
+            }
+            DropLoneGroups();
+        });
+        return result;
+    }
+
+    // A group left with one step is just a step.
+    void DropLoneGroups()
+    {
+        foreach (var g in State.Steps.Where(x => x.Group.Length > 0).GroupBy(x => x.Group).Where(g => g.Count() < 2).ToList())
+            foreach (Step st in g) { st.Group = ""; st.GroupName = ""; }
+    }
+
     /// <summary>Makes the steps one group, named for what they reach.</summary>
     public static List<Step> AsGroup(IEnumerable<Step> steps, string name)
     {
@@ -907,6 +963,89 @@ sealed class Queue
         double eta = left / (gained / minutes);
         return eta < 1 ? "  ~1 min left" : eta < 120 ? $"  ~{Math.Ceiling(eta)} min left"
             : eta < 48 * 60 ? $"  ~{eta / 60:0.#} h left" : $"  ~{eta / 1440:0.#} days left";
+    }
+
+    /// <summary>
+    /// About how many hours the steps still to do take, and how many of them can't be timed (a gold goal, combat or
+    /// thieving by level, an observation). The running step goes by its pace so far once it has a minute of it; the rest
+    /// by the planner's rates (the game's base speeds, or your own from Astrolabe Tools). Levels and bank counts carry
+    /// from step to step, so a second step to a higher level only counts the XP past the first.
+    /// </summary>
+    public (double Hours, int Untimed) TimeLeft(Game game)
+    {
+        PlanData? data = PlanData.Loaded;
+        var xpAt = new Dictionary<string, double>();
+        var bankAt = new Dictionary<string, int>();
+        double hours = 0;
+        int untimed = 0;
+        foreach (Step s in State.Steps)
+        {
+            if (s.Done || s.PassedOver) continue;
+            double? h = null;
+            try { h = StepHours(game, data, s, xpAt, bankAt); } catch { }
+            if (h is double v && v >= 0 && !double.IsInfinity(v)) hours += v;
+            else untimed++;
+        }
+        return (hours, untimed);
+    }
+
+    double? StepHours(Game game, PlanData? data, Step s, Dictionary<string, double> xpAt, Dictionary<string, int> bankAt)
+    {
+        if (s.IsSell || s.IsOpen || s.IsShop) return 0;   // done in a moment
+        ActionRef act = s.Resolved ?? s.Action;
+        PlanData.Rate? rate = data == null || s.IsBest && s.Resolved == null ? null : Starter.RateFor(game, data, act);
+        switch (s.Goal)
+        {
+            case Goal.Minutes:
+                return Math.Max(0, s.Amount - (s.Begun ? (UtcNow - s.StartedUtc).TotalMinutes : 0)) / 60;
+            case Goal.Level:
+                {
+                    string skill = s.Skill.Length > 0 ? s.Skill : s.Action.Entity;
+                    if (!game.Entities.TryGetObjectById(skill, out GameEntity? e) || e == null) return null;
+                    ExperienceComponent? xc = e.Components.Values.OfType<ExperienceComponent>().FirstOrDefault();
+                    if (xc == null) return null;
+                    double from = xpAt.TryGetValue(skill, out double x) ? x : xc.Xp;
+                    double to = xc.Table.GetXpForLevel(Math.Min(s.Amount, LevelCap(game, skill)));
+                    xpAt[skill] = Math.Max(from, to);
+                    if (to <= from) return 0;
+                    double perHour = rate?.Xp ?? 0;
+                    if (s.IsBest && s.Resolved == null)
+                        foreach (var (_, v) in Starter.BestScored(game, s.Action.Entity, s.Funding, s.UseRewardMode))
+                            if (!double.IsNaN(v) && v > perHour) perHour = v;
+                    return perHour > 0 ? (to - from) / perHour : null;
+                }
+            case Goal.BankCount:
+            case Goal.MoreItems:
+                {
+                    int have = bankAt.TryGetValue(s.Item, out int b) ? b : BankCount(game, s.Item);
+                    int got = s.Goal == Goal.MoreItems && s.Begun ? BankCount(game, s.Item) - s.StartCount : 0;
+                    int left = s.Goal == Goal.BankCount ? s.Amount - have : s.Amount - got;
+                    bankAt[s.Item] = have + Math.Max(0, left);
+                    if (left <= 0) return 0;
+                    // The running step's own pace, once it has a minute of it.
+                    if (s.Begun && Pace(s, s.Goal == Goal.BankCount ? BankCount(game, s.Item) - s.StartCount : got) is double pace)
+                        return left / pace;
+                    string item = Catalog.Local(s.Item);
+                    double per = rate?.Out.Where(o => Catalog.Local(o.Item) == item).Sum(o => o.PerHour) ?? 0;
+                    return per > 0 ? left / per : null;
+                }
+            case Goal.Times:
+                {
+                    long done = s.Begun ? Performed(s.CountKey) - s.StartTimes : 0;
+                    long left = s.Amount - done;
+                    if (left <= 0) return 0;
+                    return rate != null && rate.Sec > 0 ? left * rate.Sec / 3600 : null;
+                }
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>Items an hour since the step began, once it has run a minute (null before).</summary>
+    double? Pace(Step s, int gained)
+    {
+        double hours = (UtcNow - s.StartedUtc).TotalHours;
+        return hours >= 1.0 / 60 && gained > 0 ? gained / hours : null;
     }
 
     /// <summary>
@@ -1297,9 +1436,6 @@ sealed class Queue
                 string setup = CombatSetup.Apply(game, State, s);
                 if (setup.Length > 0) Note($"{Label(s)}: {setup}");
             }
-            // Toolbelt items the action needs (Warped Cacti: a Filtered Vial in the Woodcutting toolbelt).
-            string belt = Toolbelt.Prepare(game, act);
-            if (belt.Length > 0 && (s.Tries == 0 || belt.StartsWith("put"))) Note($"{Label(s)}: {belt}");
             // Thieving and Agility: the best path, and the gear you own that gives the most XP for this target.
             if (Finesse.Handles(game, act.Entity))
             {
@@ -1317,6 +1453,10 @@ sealed class Queue
                 string put = Belts.Apply(game, set);
                 if (put.Length > 0 && (s.Tries == 0 || put.Contains("put on") || put.Contains("topped"))) Note($"{Label(s)}: {set.Name}: {put}");
             }
+            // Toolbelt items the action needs (Warped Cacti: a Filtered Vial; the Mage Tower: the Fire Wizard Hat and Robes),
+            // last, so neither the step's set nor the best-XP gear takes them back off.
+            string belt = Toolbelt.Prepare(game, act);
+            if (belt.Length > 0 && (s.Tries == 0 || belt.StartsWith("put"))) Note($"{Label(s)}: {belt}");
             // Smithing and Beastcrafting: the recipe's other mode on or off as the step wants (put back afterwards).
             try
             {

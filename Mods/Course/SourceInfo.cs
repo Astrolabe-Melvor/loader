@@ -16,6 +16,23 @@ static class SourceInfo
 {
     static readonly Dictionary<string, (double At, Dictionary<string, (bool, string, double)> Info)> s_cache = new();
 
+    /// <summary>
+    /// The skill that gets an item fastest by the planner's rates, and about how many an hour; null when no skill does
+    /// (or the rates aren't loaded yet). <paramref name="item"/> is a local or full item id.
+    /// </summary>
+    public static (string Skill, double PerHour)? Maker(string item)
+    {
+        if (PlanData.Loaded is not PlanData d) return null;
+        string local = Catalog.Local(item);
+        (string Skill, double PerHour)? best = null;
+        foreach (var r in d.Rates)
+        {
+            double o = r.Out.Where(x => Catalog.Local(x.Item) == local).Sum(x => x.PerHour);
+            if (o > 0 && (best == null || o > best.Value.PerHour)) best = (r.Skill, o);
+        }
+        return best;
+    }
+
     public static Dictionary<string, (bool Open, string Needs, double PerHour)> For(string item, string[] keys)
     {
         var result = new Dictionary<string, (bool, string, double)>();

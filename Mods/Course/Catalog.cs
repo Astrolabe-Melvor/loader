@@ -218,6 +218,9 @@ static class Catalog
     {
         try
         {
+            // The game's own wording reads "Fire Wizard Hat is equipped to Thieving toolbelt" after "needs".
+            if (c is GamesByMalcs.Melvor2.Components.Toolbelt.Conditions.ToolbeltItemEquippedCondition tb)
+                return $"{tb.Item.DisplayName} in the {tb.Component.Entity.DisplayName} toolbelt";
             string t = System.Text.RegularExpressions.Regex.Replace(c.GetDescription(false, false), @"\[img[^\]]*\].*?\[/img\]", "");
             t = System.Text.RegularExpressions.Regex.Replace(t, @"\[[^\]]*\]", "");
             return System.Text.RegularExpressions.Regex.Replace(t, @"\s+", " ").Trim();

@@ -41,6 +41,17 @@ static class Kit
     public static readonly Color Line = Color.FromHtml("#3a3a3a");
     public static readonly Color RowColor = Color.FromHtml("#2a2a2a");
     public static readonly Color Night = Color.FromHtml("#141a1f");
+    // The game's colors for a drop's rarity in its drop lists: rare, very rare, legendary.
+    public static readonly Color Rare = Color.FromHtml("#ffffc6");
+    public static readonly Color VeryRare = Color.FromHtml("#5bffff");
+    public static readonly Color Legendary = Color.FromHtml("#ff31ff");
+
+    /// <summary>
+    /// The game's color for a drop by its chance per roll, as its drop lists use (2.5% or less is rare, 1% or less very
+    /// rare, 0.2% or less legendary); null for anything more common.
+    /// </summary>
+    public static Color? Rarity(double? p) =>
+        p is not double c || !(c > 0) || c > 0.025 ? null : c > 0.01 ? Rare : c > 0.002 ? VeryRare : Legendary;
 
     // Textures, fonts and shrunk icons are the same for every mod, so all copies of the kit share them.
     static Dictionary<string, Texture2D?> s_tex => Shared.Get("tex", () => new Dictionary<string, Texture2D?>());

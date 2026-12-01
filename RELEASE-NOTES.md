@@ -2,6 +2,18 @@ Extract the zips into the Melvor Idle 2 game folder (next to the game's program)
 
 Already using Melvor Mod Loader? Keep it and extract only the mod zips you want. Astrolabe mods now run on either loader. Update all Astrolabe mods together with this release.
 
+## 0.5.5
+- Course 0.14.6, Hold 0.7.3, Logbook 0.4.3, Spyglass 0.5.1, Beacon 0.5.3: bank stacks with Placeholder ticked count again (Course's thieving and agility food, Hold's Open all and Bury all, and more skipped them).
+- Course 0.14.6: Mage Tower targets work: the Fire Wizard Hat and Robes go on from the bank (after the step's set), instead of the targets showing as locked and steps being skipped. Locked actions say what they need.
+- Course 0.14.6: the whole queue's time left and when it should be done.
+- Course 0.14.6: right-click to make ticked steps a group, or take one step out of its group.
+- Logbook 0.4.3: rare drops go by the game's own drop odds (1 in 200 or rarer, or a thieving target's rare loot), so common loot no longer shows up as rare. Chests and nests you open count too, by the game's own rarity colors.
+- Logbook 0.4.3: a Luck tab: rare drops you got against what the odds expect, and dry streaks.
+- Spyglass 0.5.1: the tooltip panel no longer stretches when Shift shows gear stats, and no longer lags behind the tooltip. Chances show in the game's rarity colors.
+- Anchor 0.3.2: backs up before a game update and before Hold sells by hand. Restore says what you'd lose before you confirm, and Logbook starts a fresh session from the restored save.
+- Hold 0.7.3: shop items a skill makes can be planned in Course instead of bought.
+- Wiki and Spyglass: drop chances are per action (a Craftsman's Molten Glass is 1.5%, not 10%).
+
 ## 0.5.4
 - Course 0.14.5: a new Open from bank step opens chests, packs and clumps (down to an amount you keep). Plan an item uses them: Seaweed plans fishing Seaweed Clumps, then opening them.
 - Course 0.14.5: Fastest XP from the bank picks only what the bank can feed. Gathering its own ingredients opens chests and clumps, and Fastest XP buys what no skill makes (Sushi Base), so it can level through sushi from an empty bank.

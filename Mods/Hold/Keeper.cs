@@ -67,6 +67,9 @@ public sealed class Keeper
 
     static BankEntity? Bank(Game game) => game.Entities.GetAllObjects().OfType<BankEntity>().FirstOrDefault();
 
+    /// <summary>How many of an item the bank holds.</summary>
+    public static long Count(Game game, Item item) => Bank(game) is { } bank ? ((IInventory)bank.Inventory).GetQuantity(item) : 0;
+
     public void Tick(Game? game, double now)
     {
         if (game == null) return;
@@ -100,7 +103,7 @@ public sealed class Keeper
         ItemSaleComponent sale = bank.ItemSales;
         foreach (IReadonlyItemStack st in inv.Stacks)
         {
-            if (st.IsPlaceholder || rows.Any(r => r.Item == st.Item)) continue;
+            if (st.Quantity <= 0 || rows.Any(r => r.Item == st.Item)) continue;
             long price = 0;
             try { price = sale.GetItemStats(st.Item).PricePerItem.Value; } catch { }
             int tab = 0;
@@ -155,7 +158,7 @@ public sealed class Keeper
     {
         BankEntity? bank = Bank(game);
         if (bank == null || qty <= 0) return -1;
-        IReadonlyItemStack? st = bank.Inventory.Stacks.FirstOrDefault(s => s.Item == item && !s.IsPlaceholder);
+        IReadonlyItemStack? st = bank.Inventory.Stacks.FirstOrDefault(s => s.Item == item && s.Quantity > 0);
         if (st == null || st.IsLocked) return -1;
         ItemSaleComponentStats stats = bank.ItemSales.GetItemStats(item);
         int amount = (int)Math.Min(int.MaxValue, Math.Min(qty, ((IInventory)bank.Inventory).GetQuantity(item)));

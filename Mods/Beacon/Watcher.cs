@@ -124,7 +124,7 @@ public sealed class Watcher
             bool first = _seen.Count == 0;
             foreach (var st in any.Inventory.Stacks)
             {
-                if (st.IsPlaceholder || !_seen.Add(st.Item.Id)) continue;
+                if (st.Quantity <= 0 || !_seen.Add(st.Item.Id)) continue;
                 _seenDirty = true;
                 if (!first) Raise(Kind.NewItem, $"New item: {st.Item.DisplayName}");
             }

@@ -55,7 +55,7 @@ static class CombatSetup
         ActionComponent? any = Catalog.AnyAction(game);
         if (any != null)
             foreach (var st in any.Inventory.Stacks)
-                if (!st.IsPlaceholder && st.Item.Capabilities.TryGet<EquipmentCapability>(out EquipmentCapability e) && e.Type == off.FitsType && e.Requirements.AreMet)
+                if (st.Quantity > 0 && st.Item.Capabilities.TryGet<EquipmentCapability>(out EquipmentCapability e) && e.Type == off.FitsType && e.Requirements.AreMet)
                     list.Add(st.Item);
         return list.Distinct().ToList();
     }
@@ -141,7 +141,7 @@ static class CombatSetup
         }
         if (eq.CurrentWeapon != eq.DefaultWeapon) Consider(eq.CurrentWeapon.Item);
         ActionComponent? any = Catalog.AnyAction(game);
-        if (any != null) foreach (var st in any.Inventory.Stacks) if (!st.IsPlaceholder) Consider(st.Item);
+        if (any != null) foreach (var st in any.Inventory.Stacks) if (st.Quantity > 0) Consider(st.Item);
         return list.DistinctBy(w => w.Item.Id).OrderBy(w => w.Style.DisplayName.ToString()).ThenBy(w => w.Item.DisplayName.ToString()).ToList();
     }
 
@@ -366,7 +366,7 @@ static class CombatSetup
         Item? best = null;
         var eq = Combat(game)?.Equipment;
         if (eq == null) return null;
-        var bank = Catalog.AnyAction(game)?.Inventory.Stacks.Where(st => !st.IsPlaceholder).Select(st => st.Item) ?? Enumerable.Empty<Item>();
+        var bank = Catalog.AnyAction(game)?.Inventory.Stacks.Where(st => st.Quantity > 0).Select(st => st.Item) ?? Enumerable.Empty<Item>();
         foreach (Item i in eq.EquippedItems.Concat(bank).Distinct())
             if (i.Id.Contains("SlayerGauntlet") && i.Capabilities.TryGet<EquipmentCapability>(out EquipmentCapability e) && e.Requirements.AreMet)
                 best = i;

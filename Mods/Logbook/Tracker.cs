@@ -7,6 +7,7 @@ using System.Text.Json;
 using GamesByMalcs.Melvor2;
 using GamesByMalcs.Melvor2.Components.Actions;
 using GamesByMalcs.Melvor2.Components.Experience;
+using GamesByMalcs.Melvor2.Components.ItemOpening;
 using GamesByMalcs.Melvor2.Data.Items;
 using GamesByMalcs.Melvor2.Entities;
 using GamesByMalcs.Melvor2.Entities.Combat;
@@ -30,8 +31,28 @@ public sealed class DropEvent
     public DateTime Time { get; set; }
     public string Item { get; set; } = "";
     public long Qty { get; set; }
-    public string Why { get; set; } = "";   // "first this session" or "rare: about 1 in 230 kills"
+    public string Why { get; set; } = "";   // "first this session", "very rare: about 1 in 230 kills" or "legendary: 0.17% from Eagle Nest"
     public bool Rare { get; set; }
+    /// <summary>The game's word for how rare: "Rare", "Very rare" or "Legendary" (empty in sessions from before 0.4.3).</summary>
+    public string Tier { get; set; } = "";
+}
+
+/// <summary>
+/// One rare drop from one source this session: how often it was rolled (actions, kills or containers opened), how
+/// often it came, and how many rolls since it last came. Expected is rolls times the game's base chance.
+/// </summary>
+public sealed class LuckLine
+{
+    public string Source { get; set; } = "";   // "Eagle Nest", "Golbin Ambusher", "Craftsman"
+    public string Item { get; set; } = "";
+    public string Name { get; set; } = "";
+    public double P { get; set; }
+    public string Unit { get; set; } = "";     // "actions", "kills" or "opened"
+    public long Rolls { get; set; }
+    public double Drops { get; set; }
+    /// <summary>Rolls since it last came, or since the session started when it hasn't.</summary>
+    public long Since { get; set; }
+    public double Expected() => Rolls * P;
 }
 
 /// <summary>What changed while the game caught up on time you were away.</summary>
@@ -47,6 +68,8 @@ public sealed class Away
 public sealed class Session
 {
     public string Character { get; set; } = "";
+    /// <summary>Why it ended early, when not by closing the game or Start a new session ("a restore to Nov 30 19:56").</summary>
+    public string Ended { get; set; } = "";
     public DateTime StartedUtc { get; set; }
     public DateTime LastUtc { get; set; }
     /// <summary>Seconds of play counted (time the game was open; catching up offline time is not counted).</summary>
@@ -63,6 +86,8 @@ public sealed class Session
     /// <summary>Sell price of one of each item (in Gold Pieces), for "worth per hour".</summary>
     public Dictionary<string, long> Values { get; set; } = new();
     public List<DropEvent> Drops { get; set; } = new();
+    /// <summary>"source|item" to its luck line: drops of 2.5% a roll or less.</summary>
+    public Dictionary<string, LuckLine> Luck { get; set; } = new();
     public Away? LastAway { get; set; }
     /// <summary>XP, bank and currencies at the last save: compared after the next load to show what happened while away.</summary>
     public Snapshot? Snap { get; set; }
@@ -97,8 +122,14 @@ public sealed class Options
 /// </summary>
 public sealed class Tracker
 {
-    const int RareActions = 25;     // need this many actions before calling anything rare
-    const int RareRatio = 40;       // rare: came in at most once per this many actions
+    // Rare: the game's own odds for what you were doing are 1 in 200 or rarer, or it came from a table the game calls
+    // rare (a thieving target's rare loot). Items the game gives no odds for are never called rare.
+    public const int RareOneIn = 200;
+    // From opening a chest or a nest: what the game itself colors in that item's drop list, 2.5% a roll or less.
+    public const double RareOpened = 0.025;
+
+    /// <summary>The game's own rarity tiers for a chance per roll, the ones its drop lists color by.</summary>
+    public static string Tier(double p) => p > 0.1 ? "Common" : p > 0.025 ? "Uncommon" : p > 0.01 ? "Rare" : p > 0.002 ? "Very rare" : "Legendary";
     const int MaxDrops = 400;
     const int KeepSessions = 60;
 
@@ -110,6 +141,13 @@ public sealed class Tracker
     // "entity|item" for items an action (not farming, ranching, the mill, opening, shop...) put in the bank since the last look.
     static readonly HashSet<string> s_fromAction = new();
     HashSet<string> _fromAction = new();
+    // Items that came out of opening something since the last look: the best (lowest) chance and what was opened.
+    static readonly Dictionary<string, (double P, string Box, long Qty)> s_opened = new();
+    Dictionary<string, (double P, string Box, long Qty)> _opened = new();
+    // Luck: drops the game colors rare or rarer (2.5% a roll or less), and a thieving target's rare loot.
+    public const double LuckAt = 0.025;
+    sealed class LuckDelta { public LuckLine Meta = new(); public long Rolls, After; public double Drops; public bool Hit; }
+    static readonly Dictionary<string, LuckDelta> s_luck = new();
     Snapshot? _snap;
     Game? _hooked;
     volatile bool _offline;
@@ -120,6 +158,8 @@ public sealed class Tracker
     public Options Options { get; private set; } = new();
     public event Action? Changed;
     public string CurrentEntity { get; private set; } = "";
+    /// <summary>What the current action is on (thieving target, monster, fishing spot...), for the game's drop odds.</summary>
+    object? _currentWhat;
 
     public Tracker(string folder, Action<string> log)
     {
@@ -148,7 +188,7 @@ public sealed class Tracker
         {
             foreach (var st in any.Inventory.Stacks)
             {
-                if (st.IsPlaceholder || s.Items.ContainsKey(st.Item.Id)) continue;
+                if (st.Quantity <= 0 || s.Items.ContainsKey(st.Item.Id)) continue;
                 s.Items[st.Item.Id] = any.Inventory.GetQuantity(st.Item);
                 Session.Names.TryAdd(st.Item.Id, st.Item.DisplayName.ToString());
                 if (st.Item.SellsFor != null) Session.Values[st.Item.Id] = st.Item.SellsFor.Quantity;
@@ -182,7 +222,10 @@ public sealed class Tracker
 
         if (now < _next) return;
         _next = now + 1;
-        CurrentEntity = game.ActionManager.ActiveActions.FirstOrDefault()?.Entity.Id ?? "";
+        ActionComponent? acting = game.ActionManager.ActiveActions.FirstOrDefault();
+        CurrentEntity = acting?.Entity.Id ?? "";
+        // In a dungeon the game describes the dungeon, not the monster in front of you: no per-kill odds there.
+        _currentWhat = acting is CombatActionComponent && acting.CurrentDescription is not Enemy ? null : acting?.CurrentDescription;
 
         Snapshot cur = Take(game);
         if (_snap == null) { _snap = cur; _lastNow = now; return; }
@@ -198,7 +241,20 @@ public sealed class Tracker
             line.Level = level;
             if (_snap.Xp.TryGetValue(id, out double before) && x > before) line.Xp += x - before;
         }
-        lock (s_lock) { _fromAction = new HashSet<string>(s_fromAction); s_fromAction.Clear(); }
+        lock (s_lock)
+        {
+            _fromAction = new HashSet<string>(s_fromAction); s_fromAction.Clear();
+            _opened = new Dictionary<string, (double, string, long)>(s_opened); s_opened.Clear();
+            foreach (var (key, d) in s_luck)
+            {
+                if (!Session.Luck.TryGetValue(key, out LuckLine? l)) Session.Luck[key] = l = d.Meta;
+                else { l.P = d.Meta.P; l.Source = d.Meta.Source; l.Name = d.Meta.Name; }
+                l.Rolls += d.Rolls;
+                l.Drops += d.Drops;
+                l.Since = d.Hit ? d.After : l.Since + d.Rolls;
+            }
+            s_luck.Clear();
+        }
         foreach (var (id, q) in cur.Items)
         {
             long d = q - (_snap.Items.TryGetValue(id, out long b) ? b : 0);
@@ -282,25 +338,85 @@ public sealed class Tracker
     {
         bool first = !Session.Gained.ContainsKey(id);
         Add(Session.Gained, id, qty);
-        int times = Session.Times[id] = (Session.Times.TryGetValue(id, out int t) ? t : 0) + 1;
-        long actions = CurrentEntity.Length > 0 && Session.Skills.TryGetValue(CurrentEntity, out SkillLine? l) ? l.Actions : 0;
-        // Only what the current action itself gave can be rare: a farm harvest, the mill, ranching, opening a chest
-        // or a shop purchase comes in bulk now and then, which would otherwise look like a rare drop.
-        bool rare = actions >= RareActions && (long)times * RareRatio <= actions && _fromAction.Contains(CurrentEntity + "|" + id);
+        Session.Times[id] = (Session.Times.TryGetValue(id, out int t) ? t : 0) + 1;
+        // Rare from what the current action itself gave, by the game's own odds for that action, or from opening a chest
+        // or a nest, by its drop list. A farm harvest, the mill, ranching or a shop purchase is never rare.
+        string tier = "", odds = "";
+        long shown = qty;
+        if (_opened.TryGetValue(id, out var box) && box.P <= RareOpened)
+        {
+            tier = Tier(box.P);
+            odds = $"{box.P * 100:0.00}% from {box.Box}";
+            shown = Math.Min(qty, box.Qty);
+        }
+        else if (_currentWhat != null && _fromAction.Contains(CurrentEntity + "|" + id)
+                 && Odds.Of(_currentWhat).TryGetValue(id, out Odds.Odd odd) && (odd.P <= 1.0 / RareOneIn || odd.RareTable))
+        {
+            tier = Tier(odd.P);
+            if (tier is "Common" or "Uncommon") tier = "Rare";   // a rare table the game rolls often
+            string per = Session.NameOf(CurrentEntity) == "Combat" ? "kills" : "actions";
+            odds = $"about 1 in {Math.Max(1, Math.Round(1 / odd.P)):N0} {per}";
+        }
+        bool rare = tier.Length > 0;
         if (!rare && !first) return;
-        string per = Session.NameOf(CurrentEntity) == "Combat" ? "kills" : "actions";
         Session.Drops.Add(new DropEvent
         {
-            Time = DateTime.Now, Item = id, Qty = qty, Rare = rare,
-            Why = rare ? $"rare: about 1 in {actions / Math.Max(1, times):N0} {per}" : "first this session",
+            Time = DateTime.Now, Item = id, Qty = shown, Rare = rare, Tier = tier,
+            Why = rare ? $"{tier.ToLowerInvariant()}: {odds}" : "first this session",
         });
         if (Session.Drops.Count > MaxDrops) Session.Drops.RemoveRange(0, Session.Drops.Count - MaxDrops);
         // Beacon can alert on these; once per item per session so a lucky streak doesn't spam.
         if (rare && s_rareSent.Add(Session.Character + "|" + id))
-            Messages.Publish("logbook.rare", $"Rare drop: {Session.NameOf(id)} x{qty:N0} (about 1 in {actions / Math.Max(1, times):N0} {per})");
+            Messages.Publish("logbook.rare", $"{tier} drop: {Session.NameOf(id)} x{shown:N0} ({odds})");
     }
 
     static readonly HashSet<string> s_rareSent = new();
+
+    // ---- luck (called under s_lock, on the game's thread) ----
+
+    static LuckDelta Delta(string source, string sourceName, string item, string name, double p, string unit)
+    {
+        string key = source + "|" + item;
+        if (!s_luck.TryGetValue(key, out LuckDelta? d)) s_luck[key] = d = new LuckDelta();
+        d.Meta = new LuckLine { Source = sourceName, Item = item, Name = name, P = p, Unit = unit };
+        return d;
+    }
+
+    static void Rolled(LuckDelta d, long n) { d.Rolls += n; d.After += n; }
+    static void Came(LuckDelta d, double drops) { d.Drops += drops; d.Hit = true; d.After = 0; }
+    static bool Counts(Odds.Odd o) => o.P <= LuckAt || o.RareTable;
+
+    static string KeyOf(object what) => what is GamesByMalcs.Melvor2.Data.INamespacedObject n ? n.Id : what.GetType().Name + ":" + NameOf(what);
+
+    /// <summary>A game object's display name (a thieving target, a monster).</summary>
+    static string NameOf(object what)
+    {
+        object? v = null;
+        try { v = what is GamesByMalcs.Melvor2.Data.INamedObject n ? n.DisplayName : what.GetType().GetProperty("DisplayName")?.GetValue(what); }
+        catch { }
+        return v switch
+        {
+            GamesByMalcs.Melvor2.Localization.PluralString ps => ps.Singular,
+            GamesByMalcs.Melvor2.Localization.ILocalizedString l => l.Text,
+            null => what.GetType().Name,
+            _ => v.ToString() ?? "",
+        };
+    }
+
+    /// <summary>One roll of every rare drop <paramref name="what"/> has (one action or kill).</summary>
+    static void RollAll(object? what, string unit)
+    {
+        if (what == null) return;
+        string key = KeyOf(what), name = NameOf(what);
+        foreach (var (id, o) in Odds.Of(what))
+            if (Counts(o)) Rolled(Delta(key, name, id, Odds.NameOf(id), o.P, unit), 1);
+    }
+
+    static void CameFrom(object? what, Item item, string unit)
+    {
+        if (what == null || !Odds.Of(what).TryGetValue(item.Id, out Odds.Odd o) || !Counts(o)) return;
+        Came(Delta(KeyOf(what), NameOf(what), item.Id, item.DisplayName.Singular, o.P, unit), 1);
+    }
 
     void Hook(Game game)
     {
@@ -313,27 +429,84 @@ public sealed class Tracker
             {
                 // Also raised on the offline thread; those are not part of the live session.
                 if (e.IsSubAction || sender is not ActionComponent c || _offline || c.Entity is CombatEntity) return;
-                lock (s_lock) s_actions[c.Entity.Id] = (s_actions.TryGetValue(c.Entity.Id, out long n) ? n : 0) + 1;
+                lock (s_lock)
+                {
+                    s_actions[c.Entity.Id] = (s_actions.TryGetValue(c.Entity.Id, out long n) ? n : 0) + 1;
+                    // A failed pickpocket rolls no loot.
+                    if (e is not GamesByMalcs.Melvor2.Entities.Thieving.ThievingActionPerformedEventArgs { WasSuccessful: false }) RollAll(c.CurrentDescription, "actions");
+                }
             });
             // Which items each action puts in the bank (passive skills, opening and the shop use other inventories).
             foreach (IInventoryWalletComponent c in game.Entities.GetAllObjects().SelectMany(e => e.Components.Values).OfType<IInventoryWalletComponent>())
             {
                 if (c is not ActionComponent && c is not GamesByMalcs.Melvor2.Components.CombatLoot.CombatLootComponent) continue;
                 string ent = c.Entity.Id;
+                ActionComponent? skill = c is ActionComponent a && a.Entity is not CombatEntity ? a : null;
                 c.Inventory.ItemAdded += (_, e) =>
                 {
                     if (e.Quantity <= 0 || _offline) return;
-                    lock (s_lock) s_fromAction.Add(ent + "|" + e.Item.Id);
+                    lock (s_lock)
+                    {
+                        s_fromAction.Add(ent + "|" + e.Item.Id);
+                        if (skill != null) CameFrom(skill.CurrentDescription, e.Item, "actions");
+                    }
                 };
             }
+            // What opening a chest or a nest gave, with the game's chance for each (from its drop list).
+            foreach (ItemOpeningComponent o in game.Entities.GetAllObjects().SelectMany(e => e.Components.Values).OfType<ItemOpeningComponent>())
+                o.ItemsOpened += (_, e) =>
+                {
+                    if (_offline || e.Count <= 0) return;
+                    string from = e.Item.DisplayName.Singular;
+                    lock (s_lock)
+                    {
+                        foreach (ItemOpenResult d in e.Drops)
+                        {
+                            if (d.Quantity <= 0 || !(d.Chance < 1)) continue;   // what always comes out is not rare
+                            string id = d.Item.Id;
+                            s_opened[id] = s_opened.TryGetValue(id, out var was)
+                                ? (Math.Min(was.P, d.Chance), d.Chance < was.P ? from : was.Box, was.Qty + d.Quantity)
+                                : (d.Chance, from, (long)d.Quantity);
+                        }
+                        // Luck: every opening rolls the whole drop list once. The game reports what came in total, so the
+                        // number of times an item came is its amount over its average amount.
+                        if (e.Item.Capabilities.TryGet<OpenableCapability>(out OpenableCapability? cap) && cap != null)
+                        {
+                            var table = cap.DropTable;
+                            foreach (var g in table.Items.GroupBy(w => w.Item.Id))
+                            {
+                                double p = g.Sum(w => table.GetItemChance(w));
+                                if (!(p > 0 && p <= LuckAt)) continue;
+                                var first = g.First();
+                                LuckDelta d = Delta(e.Item.Id, from, g.Key, first.Item.DisplayName.Singular, p, "opened");
+                                Rolled(d, e.Count);
+                                long got = e.Drops.Where(x => x.Item.Id == g.Key).Sum(x => (long)x.Quantity);
+                                double avg = g.Average(w => (w.MinQuantity + w.MaxQuantity) / 2.0);
+                                if (got > 0) Came(d, Math.Max(1, got / Math.Max(1, avg)));
+                            }
+                        }
+                    }
+                };
             // Combat does not report "action performed"; count kills instead.
             CombatEntity? combat = game.Entities.GetAllObjects().OfType<CombatEntity>().FirstOrDefault();
             if (combat != null)
+            {
                 combat.Enemy.Killed += (_, _) =>
                 {
                     if (_offline) return;
                     lock (s_lock) s_actions[combat.Id] = (s_actions.TryGetValue(combat.Id, out long n) ? n : 0) + 1;
                 };
+                // Luck: each kill where monsters drop loot rolls that monster's tables once.
+                combat.Loot.EnemyLooted += (_, e) =>
+                {
+                    if (_offline) return;
+                    lock (s_lock)
+                    {
+                        RollAll(e.Enemy, "kills");
+                        foreach (ItemQuantity q in e.Items) CameFrom(e.Enemy, q.Item, "kills");
+                    }
+                };
+            }
         }
         catch (Exception ex) { _log("Action counts unavailable: " + ex.Message); }
     }
@@ -420,6 +593,42 @@ public sealed class Tracker
         _recent.Clear();
         lock (s_lock) s_actions.Clear();
         Save();
+        Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// Anchor restored a backup of <paramref name="character"/>: its save went back in time, so what this session saw
+    /// since then (a sale, levels) is undone. The session ends (kept under Past sessions, marked) and the next look
+    /// starts fresh from the restored save, without counting the difference as gained or lost.
+    /// </summary>
+    public void Restored(string character, DateTime to)
+    {
+        if (character.Length == 0) return;
+        string why = $"a restore to {to:MMM d HH:mm}";
+        if (character == Session.Character)
+        {
+            Save();
+            Session.Ended = why;
+            Archive(Session);
+            Session = new Session { Character = character, StartedUtc = DateTime.UtcNow, LastUtc = DateTime.UtcNow };
+            _snap = null;
+            _fromDisk = false;
+            _recent.Clear();
+            lock (s_lock) { s_actions.Clear(); s_fromAction.Clear(); s_opened.Clear(); s_luck.Clear(); }
+            Save();
+        }
+        else
+        {
+            // Another character: its last session on disk would count the restore as time away.
+            string file = Path.Combine(_folder, "current", Safe(character) + ".json");
+            if (ReadJson<Session>(file) is Session old)
+            {
+                old.Ended = why;
+                Archive(old);
+                try { File.Delete(file); } catch { }
+            }
+        }
+        _log($"Session for {character} ended by {why}");
         Changed?.Invoke();
     }
 
