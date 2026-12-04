@@ -511,7 +511,7 @@ sealed class Queue
     {
         QueueState? q = ReadSaved(name);
         if (q == null || q.Steps.Count == 0) return;
-        Change($"add \"{q.Name}\"", () => State.Steps.AddRange(q.Steps.Select(s => s.Copy())));
+        AddRange(q.Steps);
     }
 
     /// <summary>Replaces the steps with these (a pasted share code); the queue is then unsaved.</summary>
@@ -633,7 +633,16 @@ sealed class Queue
     // ---- editing ----
 
     public void Add(Step s) => Change("add a step", () => State.Steps.Add(s));
-    public void AddRange(IEnumerable<Step> steps) => Change("add steps", () => State.Steps.AddRange(steps));
+    public void AddRange(IEnumerable<Step> steps)
+    {
+        var copies = steps.Select(s => s.Copy()).ToList();
+        foreach (var group in copies.Where(s => s.Group.Length > 0).GroupBy(s => s.Group))
+        {
+            string id = Guid.NewGuid().ToString("N");
+            foreach (Step step in group) step.Group = id;
+        }
+        Change("add steps", () => State.Steps.AddRange(copies));
+    }
     public void Insert(int at, IEnumerable<Step> steps)
     {
         var list = steps.ToList();
@@ -681,20 +690,54 @@ sealed class Queue
     /// Makes the steps one group, in their order, where the first of them is (never inside another group). A step taken
     /// from another group leaves it; the rest of that group stays together. Returns where they ended up.
     /// </summary>
-    public List<int> GroupTogether(IReadOnlyCollection<int> rows)
+    public List<int> GroupTogether(IReadOnlyCollection<int> rows, string? name = null)
     {
         var picked = rows.Where(i => i >= 0 && i < State.Steps.Count).Distinct().OrderBy(i => i).ToList();
         var result = new List<int>();
-        if (picked.Count < 2) return result;
+        if (picked.Count == 0) return result;
         Change($"group {picked.Count} steps", () =>
         {
             var steps = picked.Select(i => State.Steps[i]).ToList();
             foreach (int i in Enumerable.Reverse(picked)) State.Steps.RemoveAt(i);
             int at = Snap(State.Steps, picked[0], up: true);
-            AsGroup(steps, $"{Label(steps[^1])}, {steps[^1].GoalText()}");
+            string id = Guid.NewGuid().ToString("N");
+            foreach (Step step in steps)
+            {
+                step.Group = id;
+                step.GroupName = name ?? $"{Label(steps[^1])}, {steps[^1].GoalText()}";
+            }
             State.Steps.InsertRange(at, steps);
             result.AddRange(Enumerable.Range(at, steps.Count));
-            DropLoneGroups();
+        });
+        return result;
+    }
+
+    public void RenameGroup(string group, string name)
+    {
+        name = name.Trim();
+        if (group.Length == 0 || name.Length == 0) return;
+        Change("rename a group", () =>
+        {
+            foreach (Step step in State.Steps.Where(s => s.Group == group)) step.GroupName = name;
+        });
+    }
+
+    /// <summary>Moves only the dragged members; a heading still moves its whole group.</summary>
+    public List<int> DragSteps(IReadOnlyCollection<int> rows, int to, string group, bool heading)
+    {
+        var picked = rows.Where(i => i >= 0 && i < State.Steps.Count).Distinct().OrderBy(i => i).ToList();
+        var result = new List<int>();
+        if (picked.Count == 0) return result;
+        Change("drag steps", () =>
+        {
+            var steps = picked.Select(i => State.Steps[i]).ToList();
+            string name = State.Steps.FirstOrDefault(s => s.Group == group)?.GroupName ?? "";
+            foreach (int i in Enumerable.Reverse(picked)) State.Steps.RemoveAt(i);
+            int at = Math.Clamp(to, 0, State.Steps.Count);
+            if (heading) at = Snap(State.Steps, at, up: false);
+            else foreach (Step step in steps) { step.Group = group; step.GroupName = name; }
+            State.Steps.InsertRange(at, steps);
+            result.AddRange(Enumerable.Range(at, steps.Count));
         });
         return result;
     }
@@ -721,16 +764,8 @@ sealed class Queue
                 State.Steps.Insert(last + 1, s);
                 result = last + 1;
             }
-            DropLoneGroups();
         });
         return result;
-    }
-
-    // A group left with one step is just a step.
-    void DropLoneGroups()
-    {
-        foreach (var g in State.Steps.Where(x => x.Group.Length > 0).GroupBy(x => x.Group).Where(g => g.Count() < 2).ToList())
-            foreach (Step st in g) { st.Group = ""; st.GroupName = ""; }
     }
 
     /// <summary>Makes the steps one group, named for what they reach.</summary>
