@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.6
+Checked against game 0.11.8: no mod used anything that changed. The wiki, Spyglass and Course's planner pick up the new data (Blessed Cores in Firemaking, the drop rate buffs, Ivory Athenaeum needing its gear) once the wiki is rebuilt.
+- Logbook 0.4.4: the game's Welcome Back summary scrolls side to side when its skill cards don't fit across the screen, instead of running off the sides (mouse wheel or the bar).
+- Spyglass 0.5.2: the "How to get it" panel stays clear of the game's new "Hold Shift to show Item Stats" line under gear.
+- Course 0.14.7: turns on a waiting rare event bonus (an Aurora: -3% interval and +3% XP in one skill for 3 hours of training) once a step trains that skill, instead of it sitting at Activate Now. Its time only runs down while that skill is trained, so it isn't paused when the queue moves on. An option under Options > Queue, on by default.
+
 ## 0.5.5
 - Course 0.14.6, Hold 0.7.3, Logbook 0.4.3, Spyglass 0.5.1, Beacon 0.5.3: a bank stack with Placeholder ticked counts as the items it holds. The mods took Placeholder to mean an empty slot, but it is the game's "keep the slot when it runs out" toggle, so a full stack with it on was skipped: Course's thieving and agility food didn't see that food (reported on Nexus), nor such weapons, toolbelt items, things to sell or open; Hold's Open all, Bury all and keep-or-sell list left them out; Logbook didn't count what they gained; Spyglass showed no "How to get it" on them; Beacon's new-item alert missed them.
 - Logbook 0.4.3: rare drops go by the game's own odds for what you were doing: 1 in 200 or rarer, or from a thieving target's rare loot, and the line shows those odds. It went by how often an item had come in against every action of the skill that session, so common loot came up as rare early on (Rope from a Craftsman, "about 1 in 116 actions", when it is 1 in 67) and an item could be listed again and again with odds that made no sense (Moonlight Minnow "1 in 16,829"). Items the game gives no odds for (farming, the mill, dungeon rewards) are never called rare.

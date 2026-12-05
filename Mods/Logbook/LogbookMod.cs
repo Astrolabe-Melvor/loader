@@ -27,6 +27,9 @@ public sealed class LogbookMod : IMod
             if (d is ValueTuple<string, DateTime> (string who, DateTime to)) _tracker.Restored(who, to);
         });
 
+        // The game's Welcome Back summary scrolls side to side instead of running off the screen.
+        WelcomeBack.Watch(ctx.Tree, ctx.Log);
+
         ctx.Frame += () =>
         {
             _tracker.Tick(KitGame.Current, Time.GetTicksMsec() / 1000.0);

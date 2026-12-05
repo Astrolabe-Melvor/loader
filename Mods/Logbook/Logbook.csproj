@@ -2,7 +2,7 @@
   <PropertyGroup>
     <AssemblyName>Logbook</AssemblyName>
     <RootNamespace>Astrolabe.Logbook</RootNamespace>
-    <Version>0.4.3</Version>
+    <Version>0.4.4</Version>
     <Product>Astrolabe Logbook</Product>
   </PropertyGroup>
 </Project>

@@ -2,6 +2,12 @@ Extract the zips into the Melvor Idle 2 game folder (next to the game's program)
 
 Already using Melvor Mod Loader? Keep it and extract only the mod zips you want. Astrolabe mods now run on either loader. Update all Astrolabe mods together with this release.
 
+## 0.5.6
+Works with game 0.11.8.
+- Logbook 0.4.4: the Welcome Back summary scrolls side to side when it doesn't fit, no need to lower your UI scale.
+- Spyglass 0.5.2: the tooltip panel stays clear of the game's new "Hold Shift" line.
+- Course 0.14.7: turns on a waiting rare event bonus (Aurora) when a step trains its skill.
+
 ## 0.5.5
 - Course 0.14.6, Hold 0.7.3, Logbook 0.4.3, Spyglass 0.5.1, Beacon 0.5.3: bank stacks with Placeholder ticked count again (Course's thieving and agility food, Hold's Open all and Bury all, and more skipped them).
 - Course 0.14.6: Mage Tower targets work: the Fire Wizard Hat and Robes go on from the bank (after the step's set), instead of the targets showing as locked and steps being skipped. Locked actions say what they need.

@@ -29,6 +29,8 @@ sealed class TooltipSources
     static readonly PropertyInfo? s_item = typeof(ItemInfoPanel).GetProperty("Item", Hidden);
     static readonly PropertyInfo? s_stack = typeof(ItemInfoPanel).GetProperty("ItemStack", Hidden);
     static readonly PropertyInfo? s_stats = typeof(ItemInfoTooltip).GetProperty("ItemStatsContainer", Hidden);
+    // 0.11.8: "Hold Shift to show Item Stats" under gear that isn't showing its stats.
+    static readonly PropertyInfo? s_hint = typeof(ItemInfoTooltip).GetProperty("ItemStatsHint", Hidden);
     const int MaxLines = 5, IconSize = 18;
 
     /// <summary>When the lines show: "always", "shift" (only while Shift is held) or "off".</summary>
@@ -164,11 +166,13 @@ sealed class TooltipSources
         Vector2 box = _box.Size * scale;
         Vector2 screen = _box.GetViewportRect().Size;
         Rect2? beside = stats != null ? (Rect2?)Global(stats) : null;
+        Rect2? hint = s_hint?.GetValue(t) is Control h && h.IsVisibleInTree() && !anchor.IsAncestorOf(h) ? (Rect2?)Global(h) : null;
         float y = Mathf.Clamp(item.End.Y, 0, Mathf.Max(0, screen.Y - box.Y));
         foreach (float at in new[] { item.End.Y, whole.End.Y, item.Position.Y - box.Y, whole.Position.Y - box.Y })
         {
             if (at < 0 || at + box.Y > screen.Y) continue;
-            if (beside is Rect2 b && new Rect2(item.Position.X, at, box).Intersects(b)) continue;
+            var here = new Rect2(item.Position.X, at, box);
+            if (beside is Rect2 b && here.Intersects(b) || hint is Rect2 hr && here.Intersects(hr)) continue;
             y = at;
             break;
         }

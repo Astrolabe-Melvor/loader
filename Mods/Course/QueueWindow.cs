@@ -1406,6 +1406,7 @@ sealed partial class QueueWindow
         Setting(q, "Take finished steps off the list", "Kept while the queue loops. Skipped steps stay so you can see them.", s => s.RemoveFinished, (s, v) => s.RemoveFinished = v);
         Setting(q, "Pause when the bank is full", "", s => s.BankGuard, (s, v) => s.BankGuard = v);
         Setting(q, "Fastest XP may buy ingredients no skill makes", "When it gathers its own ingredients: buys them from the shop (Sushi Base), earning the GP first. Most GP never does.", s => s.SelfBuys, (s, v) => s.SelfBuys = v);
+        Setting(q, "Turn on rare events for the skill being trained", "An Aurora and the like wait for Activate Now in the skill's Rare Events panel; this turns one on when a step trains that skill. Its time only runs down while you train that skill.", s => s.RareEvents, (s, v) => s.RareEvents = v);
         Setting(q, "Sound and taskbar flash", "When the queue finishes, skips a step or pauses.", s => s.Alerts, (s, v) => s.Alerts = v);
 
         // Gear and combat: the gear switch, with what depends on it under it.

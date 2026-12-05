@@ -16,6 +16,8 @@ Every half hour of play (and right after time away) Logbook adds a line to `hist
 
 ## Time away
 
+The game's Welcome Back summary scrolls side to side when its skill cards don't fit across the screen, so you don't need to lower the UI scale to see them all.
+
 Offline progress is not counted in the per-hour rates. When the game catches up on time you were away, including after loading the game, what changed shows on its own as **Last time away**.
 
 ## Panel

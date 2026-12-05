@@ -229,6 +229,8 @@ public sealed class QueueState
     public bool FoodSelfFund { get; set; }
     /// <summary>Fastest XP gathering its own ingredients buys what no skill makes from the shop (earning the GP first).</summary>
     public bool SelfBuys { get; set; } = true;
+    /// <summary>Turn on a waiting rare event bonus (Aurora and the like) for the skill a step is training.</summary>
+    public bool RareEvents { get; set; } = true;
     /// <summary>History keeps this many lines (in the tab and on disk); older ones are dropped.</summary>
     public int HistoryLimit { get; set; } = 2000;
     /// <summary>Kinds of history line to highlight (see <see cref="Queue.HistoryKinds"/>).</summary>
@@ -556,7 +558,7 @@ sealed class Queue
                 Name = q.Name, Loop = q.Loop, Idle = q.Idle, Steps = q.Steps.Select(s => s.Copy()).ToList(),
                 Alerts = o.Alerts, FoodGuard = o.FoodGuard, BankGuard = o.BankGuard, Hud = o.Hud, AutoGear = o.AutoGear, SkillGear = o.SkillGear, WeaponRestore = o.WeaponRestore, OffhandRestore = o.OffhandRestore, SlotRestore = o.SlotRestore, SlayerGauntlet = o.SlayerGauntlet, Belts = o.Belts,
                 SlayerSkip = o.SlayerSkip, SlayerExtend = o.SlayerExtend, SlayerReserve = o.SlayerReserve, SlayerRerollLocked = o.SlayerRerollLocked, SlayerAlways = o.SlayerAlways, FinesseGear = o.FinesseGear, FinesseFood = o.FinesseFood, FinesseFloor = o.FinesseFloor, HudX = o.HudX, HudY = o.HudY, HudMin = o.HudMin,
-                FoodSkip = o.FoodSkip, FoodAllow = o.FoodAllow, HealBiggestFirst = o.HealBiggestFirst, FoodOut = o.FoodOut, FoodMake = o.FoodMake, FoodMakeAmount = o.FoodMakeAmount, FoodSelfFund = o.FoodSelfFund, SelfBuys = o.SelfBuys, PageButton = o.PageButton, RemoveFinished = o.RemoveFinished, HistoryLimit = o.HistoryLimit, HistoryFlags = o.HistoryFlags, HistorySeen = o.HistorySeen, RewardRestore = o.RewardRestore,
+                FoodSkip = o.FoodSkip, FoodAllow = o.FoodAllow, HealBiggestFirst = o.HealBiggestFirst, FoodOut = o.FoodOut, FoodMake = o.FoodMake, FoodMakeAmount = o.FoodMakeAmount, FoodSelfFund = o.FoodSelfFund, SelfBuys = o.SelfBuys, RareEvents = o.RareEvents, PageButton = o.PageButton, RemoveFinished = o.RemoveFinished, HistoryLimit = o.HistoryLimit, HistoryFlags = o.HistoryFlags, HistorySeen = o.HistorySeen, RewardRestore = o.RewardRestore,
             };
             Status = $"Loaded \"{q.Name}\"";
         });
@@ -1172,6 +1174,28 @@ sealed class Queue
         }
     }
 
+    /// <summary>
+    /// A rare event bonus (an Aurora: faster actions and more XP in one skill) waits for "Activate Now" in that skill's
+    /// Rare Events panel. Turns it on once a step is training that skill. Its time only runs down while that skill is
+    /// trained, so nothing needs pausing when the queue moves on to another skill.
+    /// </summary>
+    void UseRareEvents(Game game, IEnumerable<Step> steps)
+    {
+        if (!State.RareEvents) return;
+        foreach (Step s in steps)
+        {
+            if (!s.Begun || s.Done) continue;
+            string ent = s.Effective.Entity;
+            if (ent.Length == 0 || !game.Entities.TryGetObjectById(ent, out GameEntity? e) || e == null) continue;
+            foreach (var r in e.Components.Values.OfType<GamesByMalcs.Melvor2.Components.RareEvents.RareEventsComponent>())
+            {
+                if (r.ActiveBonuses is not { IsActivated: false } waiting || waiting.ChargesLeft <= 0) continue;
+                waiting.Activate();
+                Note($"{Label(s)}: turned on the {waiting.Event.DisplayName.Singular} rare event in {e.DisplayName.Text} ({waiting.ChargesLeft:N0} min left)");
+            }
+        }
+    }
+
     // Back from time away: the step timers ran on game time, so start them fresh; then the alerts and the window.
     void AfterOffline()
     {
@@ -1262,6 +1286,7 @@ sealed class Queue
 
         bool changed = false;
         foreach (Step s in current) changed |= Run(game, s, now);
+        UseRareEvents(game, CurrentSteps());
         if (State.RemoveFinished && !State.Loop && State.Steps.RemoveAll(x => x.Finished) > 0) changed = true;
         // Recipes a finished (or switched-away) step changed to the Sacrificial Anvil or Astral Offerings go back.
         if (State.RewardRestore.Count > 0)
