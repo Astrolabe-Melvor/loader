@@ -329,8 +329,8 @@ sealed partial class QueueWindow
 
         _win.Body.AddChild(Kit.Row(
             WithTip(Kit.Btn("Edit", () => { if (_selectedGroup.Length == 0) WithStep(Edit); }), "Change the selected step (or double-click it)"),
-            WithTip(Kit.Btn("Up", () => MoveRows(-1)), "Move the ticked steps (or the selected one) up one place"),
-            WithTip(Kit.Btn("Down", () => MoveRows(1)), "Move the ticked steps (or the selected one) down one place"),
+            WithTip(Kit.Btn("Up", () => MoveRows(-1)), "Move the ticked steps (or the selected one) up one place. A step in a group moves inside it, and out past its first or last step; select the group's line to move the whole group"),
+            WithTip(Kit.Btn("Down", () => MoveRows(1)), "Move the ticked steps (or the selected one) down one place. A step in a group moves inside it, and out past its first or last step; select the group's line to move the whole group"),
             WithTip(Kit.Btn("Remove", RemoveRows), "Remove the ticked steps (or the selected one)"),
             WithTip(Kit.Btn("Duplicate", DuplicateRows), "Put a copy of the ticked steps (or the selected one) right after them"),
             WithTip(Kit.Btn("Run from here", () => WithStep(i => { _tabPinned = false; _queue.Start(i); })), "Start the queue at the selected step; steps above it are passed over (not run, not marked done)"),
@@ -341,6 +341,16 @@ sealed partial class QueueWindow
             WithTip(Kit.Btn("Remove finished", _queue.RemoveDone), "Take every finished or skipped step off the list"),
             WithTip(Ask("Remove all", "Press again to remove all", _queue.Clear), "Empty the queue (Undo brings it back)")));
         var stepRow = (Control)_win.Body.GetChild(_win.Body.GetChildCount() - 1);
+
+        // Naming a group (making one, or renaming): a line under the list, shown only while you type the name.
+        _groupName = new LineEdit { CustomMinimumSize = new Vector2(420, 0), PlaceholderText = "Group name" };
+        _groupName.TextChanged += t => _groupNameOk.Disabled = t.Trim().Length == 0;
+        _groupName.TextSubmitted += _ => GroupNameOk();
+        _groupNameAsk = Kit.Label("", null, 13, "Dim");
+        _groupNameOk = Kit.Btn("Save", GroupNameOk, action: true);
+        _groupNameRow = Kit.Row(_groupNameAsk, _groupName, _groupNameOk, Kit.Btn("Cancel", () => { _groupNameRow.Visible = false; _groupNameDone = null; }));
+        _groupNameRow.Visible = false;
+        _win.Body.AddChild(_groupNameRow);
 
         _idle = new ActionPicker(allowNone: true);
         _idle.Changed += () => _queue.SetIdle(_idle.Selected);
@@ -1994,6 +2004,35 @@ sealed partial class QueueWindow
     string _selectedGroup = "";
     readonly HashSet<string> _folded = new();
 
+    HBoxContainer _groupNameRow = null!;
+    Label _groupNameAsk = null!;
+    LineEdit _groupName = null!;
+    Button _groupNameOk = null!;
+    Action<string>? _groupNameDone;
+
+    /// <summary>Shows the name line under the list, filled with <paramref name="start"/> and selected to type over.</summary>
+    void AskGroupName(string ask, string ok, string start, Action<string> done)
+    {
+        _groupNameAsk.Text = ask;
+        _groupNameOk.Text = ok;
+        _groupName.Text = start;
+        _groupNameOk.Disabled = start.Trim().Length == 0;
+        _groupNameDone = done;
+        _groupNameRow.Visible = true;
+        _groupName.GrabFocus();
+        _groupName.SelectAll();
+    }
+
+    void GroupNameOk()
+    {
+        string n = _groupName.Text.Trim();
+        if (n.Length == 0 || _groupNameDone == null) return;
+        Action<string> done = _groupNameDone;
+        _groupNameDone = null;
+        _groupNameRow.Visible = false;
+        done(n);
+    }
+
     /// <summary>The group a list row heads ("" for a step row).</summary>
     static string GroupOf(TreeItem? it) =>
         it != null && it.GetMetadata(0).VariantType == Variant.Type.Nil && it.GetMetadata(1).VariantType == Variant.Type.String ? it.GetMetadata(1).AsString() : "";
@@ -2019,9 +2058,9 @@ sealed partial class QueueWindow
         else row.SetButton(0, 0, arrow);
         row.SetText(1, steps.FirstOrDefault()?.GroupName is { Length: > 0 } n ? n : "Steps added together");
         row.SetCustomColor(1, Kit.Parchment);
-        row.SetTooltipText(1, "Steps added together to reach this. They stay together and in order: moving one moves them all, and Run from here inside them starts at the first. You can still edit amounts and gear, or right-click to ungroup.");
+        row.SetTooltipText(1, "Steps kept together, in order. Drag this line, or select it and use Up and Down, to move them all. Drag a step onto this line or among the steps to add it, or outside to take it out. Run from here inside them starts at the first. Right-click to rename or ungroup.");
         int done = steps.Count(x => x.Done && !x.PassedOver);
-        row.SetText(2, $"{steps.Count} steps, {done} done");
+        row.SetText(2, $"{steps.Count} step{(steps.Count == 1 ? "" : "s")}, {done} done");
         row.SetCustomColor(2, Kit.Dim);
         Step? now = steps.FirstOrDefault(current.Contains);
         string state = now != null ? $"step {_queue.State.Steps.IndexOf(now) + 1}: {StateText(game, now, true)}" : done == steps.Count ? "done" : "";
@@ -2036,6 +2075,18 @@ sealed partial class QueueWindow
         var rows = Rows();
         if (rows.Count == 0) return;
         bool ticked = _ticked.Count > 0;
+        // One step of a group (not its heading): it moves inside the group. The heading moves the whole group.
+        if (!ticked && rows.Count == 1 && _selectedGroup.Length == 0 && _queue.State.Steps[rows[0]].Group is { Length: > 0 } mg)
+        {
+            // At the group's top (Up) or bottom (Down) it steps out of the group, just past its edge.
+            int row = rows[0];
+            var gr = _queue.GroupRows(mg);
+            int at = by < 0 && row == gr[0] ? _queue.PlaceStep(row, gr[0], "")
+                : by > 0 && row == gr[^1] ? _queue.PlaceStep(row, gr[^1] + 1, "")
+                : _queue.MoveInGroup(row, by < 0 ? row - 1 : row + 2);
+            AfterMove(new List<int> { at }, false);
+            return;
+        }
         var moved = _queue.MoveMany(rows, by);
         AfterMove(moved, ticked);
     }
@@ -2082,8 +2133,38 @@ sealed partial class QueueWindow
                     case 7: WithStep(AddOpeners); break;
                     case 8: _queue.Ungroup(Rows()); _selectedGroup = ""; break;
                     case 9: if (_queue.State.Steps[_selected].Group is { Length: > 0 } fg) ToggleFold(fg); break;
-                    case 10: AfterMove(_queue.GroupTogether(Rows()), false); break;
+                    case 10:
+                        {
+                            // Kept as steps, not rows: the list can change while you type (a finished step taken off).
+                            var picked = Rows().Select(r => _queue.State.Steps[r]).ToList();
+                            AskGroupName($"Name the group of {picked.Count} steps", "Make the group", Queue.DefaultGroupName(picked), name =>
+                            {
+                                var still = picked.Select(st => _queue.State.Steps.IndexOf(st)).Where(r => r >= 0).ToList();
+                                if (still.Count >= 2) AfterMove(_queue.GroupTogether(still, name), false);
+                            });
+                            break;
+                        }
+                    case 12:
+                        {
+                            string g = _queue.State.Steps[_selected].Group;
+                            if (g.Length > 0) AskGroupName("Rename the group", "Rename", _queue.State.Steps[_selected].GroupName, name => _queue.RenameGroup(g, name));
+                            break;
+                        }
                     case 11: { int at = _queue.TakeOut(_selected); _selectedGroup = ""; AfterMove(new List<int> { at }, false); break; }
+                    case 13:
+                        {
+                            // Into the group right above: at its end.
+                            string ga = _selected > 0 ? _queue.State.Steps[_selected - 1].Group : "";
+                            if (ga.Length > 0) AfterMove(new List<int> { _queue.PlaceStep(_selected, _selected, ga) }, false);
+                            break;
+                        }
+                    case 14:
+                        {
+                            // Into the group right below: at its start.
+                            string gb = _selected + 1 < _queue.State.Steps.Count ? _queue.State.Steps[_selected + 1].Group : "";
+                            if (gb.Length > 0) AfterMove(new List<int> { _queue.PlaceStep(_selected, _selected + 1, gb) }, false);
+                            break;
+                        }
                 }
             };
             _table.AddChild(_rowMenu);
@@ -2101,10 +2182,17 @@ sealed partial class QueueWindow
         var rows = Rows();
         // Ticked steps that aren't already exactly one group can become one.
         bool oneGroup = rows.Count > 1 && _queue.State.Steps[rows[0]].Group is { Length: > 0 } rg && _queue.GroupRows(rg).SequenceEqual(rows);
-        if (grp.Length > 0 || (_ticked.Count > 1 && !oneGroup)) _rowMenu.AddSeparator();
+        // A step on its own next to a group can join it.
+        var steps = _queue.State.Steps;
+        string above = n == 1 && grp.Length == 0 && _selected > 0 ? steps[_selected - 1].Group : "";
+        string below = n == 1 && grp.Length == 0 && _selected + 1 < steps.Count ? steps[_selected + 1].Group : "";
+        if (grp.Length > 0 || (_ticked.Count > 1 && !oneGroup) || above.Length > 0 || below.Length > 0) _rowMenu.AddSeparator();
         if (_ticked.Count > 1 && !oneGroup) _rowMenu.AddItem($"Make the {_ticked.Count} ticked steps a group", 10);
+        if (above.Length > 0) _rowMenu.AddItem($"Put it in the group above ({Clip(steps[_selected - 1].GroupName)})", 13);
+        if (below.Length > 0) _rowMenu.AddItem($"Put it in the group below ({Clip(steps[_selected + 1].GroupName)})", 14);
         if (grp.Length > 0)
         {
+            _rowMenu.AddItem("Rename the group", 12);
             _rowMenu.AddItem(_folded.Contains(grp) ? "Show the group's steps" : "Fold the group", 9);
             if (n == 1 && _selectedGroup.Length == 0) _rowMenu.AddItem("Take this step out of the group", 11);
             _rowMenu.AddItem("Ungroup (the steps move on their own again)", 8);
@@ -2120,6 +2208,8 @@ sealed partial class QueueWindow
         _rowMenu.Position = (Vector2I)(_table.GetScreenTransform() * _table.GetLocalMousePosition());
         _rowMenu.Popup();
     }
+
+    static string Clip(string t) => t.Length > 40 ? t[..39].TrimEnd() + "..." : t;
 
     void RemoveRows()
     {
@@ -2145,6 +2235,8 @@ sealed partial class QueueWindow
     void UpdateTickHint() =>
         _stepHint.Text = _ticked.Count > 0 ? $"{_ticked.Count} ticked: Up, Down, Remove and dragging move them together" : "tick steps to move or remove several; drag to reorder; double-click to edit";
 
+    bool _dragOne;   // one step dragged on its own (not ticked, not a heading): it can join or leave a group
+
     void SetUpDragging()
     {
         _table.SetDragForwarding(
@@ -2155,14 +2247,17 @@ sealed partial class QueueWindow
                 string g = GroupOf(item);
                 if (g.Length == 0 && item.GetMetadata(0).VariantType == Variant.Type.Nil) return default(Variant);
                 int i = g.Length > 0 ? -1 : item.GetMetadata(0).AsInt32();
-                // A ticked row drags every ticked row with it; a step in a group, or its heading, drags the group.
+                // A ticked row drags every ticked row with it, and a group's heading drags the group. One step on its own
+                // goes where it's dropped: into a group when dropped among its steps or on its heading, out of one when
+                // dropped outside it.
+                _dragOne = g.Length == 0 && !_ticked.Contains(i) && i >= 0 && i < _queue.State.Steps.Count;
                 IEnumerable<int> picked = g.Length > 0 ? _queue.GroupRows(g) : _ticked.Contains(i) ? _ticked : new[] { i };
-                int[] rows = _queue.WithGroups(picked).ToArray();
+                int[] rows = _dragOne ? new[] { i } : _queue.WithGroups(picked).ToArray();
                 if (rows.Length == 0) return default(Variant);
                 string group = _queue.State.Steps[rows[0]].Group;
-                _table.SetDragPreview(Kit.Label(group.Length > 0 && rows.All(r => _queue.State.Steps[r].Group == group) ? _queue.State.Steps[rows[0]].GroupName
+                _table.SetDragPreview(Kit.Label(!_dragOne && group.Length > 0 && rows.All(r => _queue.State.Steps[r].Group == group) ? _queue.State.Steps[rows[0]].GroupName
                     : rows.Length > 1 ? $"{rows.Length} steps" : item.GetText(1).Trim(), Kit.Text));
-                _table.DropModeFlags = (int)Tree.DropModeFlagsEnum.Inbetween;
+                _table.DropModeFlags = (int)Tree.DropModeFlagsEnum.Inbetween | (_dragOne ? (int)Tree.DropModeFlagsEnum.OnItem : 0);
                 return Variant.From(rows);
             }),
             Callable.From((Vector2 at, Variant data) => data.VariantType == Variant.Type.PackedInt32Array),
@@ -2172,6 +2267,13 @@ sealed partial class QueueWindow
                 int[] rows = data.AsInt32Array();
                 if (rows.Length == 0) return;
                 TreeItem? item = _table.GetItemAtPosition(at);
+                if (_dragOne && rows.Length == 1)
+                {
+                    _dragOne = false;
+                    var (place, joins) = DropPlace(item, _table.GetDropSectionAtPosition(at));
+                    AfterMove(new List<int> { _queue.PlaceStep(rows[0], place, joins) }, false);
+                    return;
+                }
                 // Where the drop lands in the list (below the last row: the end), then without the moved rows above it.
                 int to = _queue.State.Steps.Count;
                 bool below = _table.GetDropSectionAtPosition(at) > 0;
@@ -2187,6 +2289,31 @@ sealed partial class QueueWindow
                 bool ticked = _ticked.Count > 0 && rows.All(_ticked.Contains);
                 AfterMove(_queue.MoveManyTo(rows, to, up), ticked);
             }));
+    }
+
+    /// <summary>
+    /// Where one dragged step lands: the row to put it before (in the list as it is now) and the group it joins ("" for
+    /// none). Inside a group means on its heading (to the end), just under its heading, or among its steps; above the
+    /// heading or below its last step is outside it.
+    /// </summary>
+    (int To, string Group) DropPlace(TreeItem? item, int section)
+    {
+        var steps = _queue.State.Steps;
+        if (item == null) return (steps.Count, "");
+        if (GroupOf(item) is { Length: > 0 } hg)
+        {
+            var gr = _queue.GroupRows(hg);
+            if (gr.Count == 0) return (steps.Count, "");
+            return section < 0 ? (gr[0], "") : section == 0 ? (gr[^1] + 1, hg) : (gr[0], hg);
+        }
+        if (item.GetMetadata(0).VariantType == Variant.Type.Nil) return (steps.Count, "");
+        int t = item.GetMetadata(0).AsInt32();
+        if (t < 0 || t >= steps.Count) return (steps.Count, "");
+        string g = steps[t].Group;
+        if (section < 0) return (t, g);
+        // Below a step: inside its group, except below the group's last step, which is outside it.
+        bool last = g.Length > 0 && (t + 1 >= steps.Count || steps[t + 1].Group != g);
+        return (t + 1, last ? "" : g);
     }
 
     // Steps whose action is locked with nothing before them that opens it: the queue would skip them where they are.

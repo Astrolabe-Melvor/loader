@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.8
+- Course 0.15.1: name a group when you make one from ticked steps, and rename any group from its right-click menu. Groups keep their name down to their last step (taking steps out used to dissolve a group left with one).
+- Course 0.15.1: steps move into and out of groups. Drag a single step among a group's steps or onto its heading to add it, or outside the group to take it out; right-click a step next to a group to put it in the group above or below. Up and Down move a step inside its group, and out of it past the first or last step. The heading still moves the whole group.
+- Course 0.15.1: adding the same saved queue or share code twice makes two groups, instead of one group split across the list.
+- Thanks to luosky, whose pull request (loader #3) suggested named groups and moving steps in and out of them.
+- Loader 0.5.8: no changes; the version number moves with each release.
+
 ## 0.5.7
 - Course 0.15.0: Pause keeps your place. Resume carries on with the same step, keeping its count and timer (paused time, and items or actions that come in while paused, don't count). Pausing on a full bank works the same way. It used to start the step over (asked for on Nexus).
 - Course 0.15.0: a "done N times" step could show a negative count (-380 / 1000) after the game restarted or went to the title screen mid-step: the count came from a tally that started again at 0. The step now keeps its own count, saved with the queue, and only counts while it is the step being run (reported on Nexus).

@@ -2,6 +2,12 @@ Extract the zips into the Melvor Idle 2 game folder (next to the game's program)
 
 Already using Melvor Mod Loader? Keep it and extract only the mod zips you want. Astrolabe mods now run on either loader. Update all Astrolabe mods together with this release.
 
+## 0.5.8
+- Course 0.15.1: name a group when you make one, and rename any group (right-click).
+- Course 0.15.1: drag a step into or out of a group, or right-click it to put it in the group next to it; Up and Down reorder inside a group.
+- Course 0.15.1: adding the same saved queue or code twice makes two separate groups.
+- Thanks to luosky for the idea (loader #3).
+
 ## 0.5.7
 - Course 0.15.0: Pause keeps your place: Resume carries on with the same step, count and timer kept.
 - Course 0.15.0: fixed "done N times" steps showing a negative count after a restart or the title screen.
