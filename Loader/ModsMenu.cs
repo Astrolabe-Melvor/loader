@@ -59,6 +59,11 @@ static class ModsMenu
             Kit.Btn("Open mods folder", () => OS.ShellOpen(Startup.ModsFolder)),
             Kit.Btn("Reset all keys", Hotkeys.ResetAll)));
 
+        // One quiet line for anyone who wants to give something back; nothing else in the mods asks.
+        var tip = Kit.Btn("Support on Ko-fi", () => OS.ShellOpen(SupportPage));
+        tip.TooltipText = SupportPage;
+        s_win.Body.AddChild(Kit.Row(Kit.Label("Astrolabe is free, made by Elocrypt. If it saves you time, you can leave a tip.", null, 13, "Dim"), Kit.Spacer(), tip));
+
         // Mod window size, on top of the game's own UI Scale setting (which mod windows follow too).
         var scale = new OptionButton { CustomMinimumSize = new Vector2(120, 0) };
         float[] steps = { 0.7f, 0.8f, 0.9f, 1f, 1.1f, 1.2f, 1.3f, 1.4f, 1.5f };
@@ -84,6 +89,8 @@ static class ModsMenu
         // The loader's own entry: a preview of the shared look, for checking the theme in game.
         Hotkeys.Register(Loader.Name, "Theme preview", ThemePreview.Toggle, KeyChord.None);
     }
+
+    internal const string SupportPage = "https://ko-fi.com/elo";
 
     internal static void Toggle() => s_win.Toggle();
 

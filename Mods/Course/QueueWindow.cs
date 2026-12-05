@@ -106,6 +106,7 @@ sealed partial class QueueWindow
         _run = Kit.Btn("Start", () =>
         {
             if (_queue.State.Running) _queue.Pause();
+            else if (_queue.CanResume) { _tabPinned = false; _queue.Resume(); }
             else { _tabPinned = false; _queue.Start(); }
         }, action: true);
         _run.CustomMinimumSize = new Vector2(100, 0);
@@ -372,7 +373,7 @@ sealed partial class QueueWindow
                 new TourStep("Make a step", "Pick a skill and an action, say when it ends, then [b]Add step[/b]. The [b]Add a step[/b] tour covers every choice.", () => addBoxCard, () => Tab(0)),
                 new TourStep("The list", "Steps run top to bottom. [b]State[/b] shows progress and time left. Drag rows to reorder, double-click to edit, right-click for Edit, Duplicate, Run from here, Move and Remove. Tick boxes to work on several at once.", () => _table),
                 new TourStep("Edit the list", "These work on the ticked steps, or the selected one if none are ticked. [b]Undo[/b] takes back the last change, even [b]Remove all[/b] or loading a saved queue. [b]Remove all[/b] asks for a second press.", () => stepRow),
-                new TourStep("Start", "Runs the queue. While it runs this button pauses it. [b]Run from here[/b] starts at the selected step.", () => _run),
+                new TourStep("Start", "Runs the queue. While it runs this button pauses it; [b]Resume[/b] then carries on with the same step, keeping its count and timer. [b]Run from here[/b] starts at the selected step (on step 1, the queue starts over).", () => _run),
                 new TourStep("When it waits or ends", "What your character does while the queue waits (for food, a refill) or after the last step, so it's never idle.", () => idleRow),
                 new TourStep("Your queues", "Shows the queue's name, with * when it changed since you saved it. Pick Save changes here, or pick a saved queue to load it.", () => _queuePick),
                 new TourStep("That's it", "Open Course with its key from anywhere (the Mods menu shows and changes keys). [b]Help[/b] has the details, and [b]Tour[/b] has a walk through each tab.", null, () => Tab(0)),
@@ -619,6 +620,14 @@ sealed partial class QueueWindow
             list.Add((Goal.MoreItems, "I gain"));
         }
         list.Add((Goal.Level, "a skill reaches"));
+        // An agility course: the technique its paths train (Evade trains Evading).
+        if (Finesse.CourseTechniques(game, a).Count > 0) list.Add((Goal.Technique, "a technique reaches"));
+        // Studying a constellation: its knowledge, or enough of it for the next minor node.
+        if (Queue.Constellation(game, a) != null)
+        {
+            list.Add((Goal.MinorNodes, "it can unlock minor node"));
+            list.Add((Goal.Knowledge, "it has this much knowledge"));
+        }
         list.Add((Goal.Times, Gear.IsCombat(game, a.Entity) ? "it is done (kills or runs)" : "it is done"));
         list.Add((Goal.Minutes, "time passes"));
         if (IsDungeon(game, a)) list.Add((Goal.UntilStops, "the dungeon run ends"));
@@ -658,11 +667,12 @@ sealed partial class QueueWindow
         _untilLabel.Text = _do.IsOpen ? "Open" : sell ? "Sell" : "Until";
         _keep.Visible = sell;
         _amount.Visible = sell || g is not (Goal.UntilStops or Goal.Observed);
-        _target.Visible = sell || g is Goal.BankCount or Goal.MoreItems or Goal.Level;
+        bool courseTech = !sell && g == Goal.Technique && !_do.IsTech;
+        _target.Visible = sell || g is Goal.BankCount or Goal.MoreItems or Goal.Level || courseTech;
         _amount.Prefix = g is Goal.Level or Goal.Technique && !sell ? "level" : "";
-        _amount.Suffix = sell ? "" : g switch { Goal.Minutes => "min", Goal.Times => _do.IsSlayer ? "tasks" : "times", Goal.Gold => "GP", _ => "" };
-        // "sell [item] keep [n]", "a skill reaches [skill] [level n]", "the bank holds [n] [item]"
-        bool targetFirst = sell || g == Goal.Level;
+        _amount.Suffix = sell ? "" : g switch { Goal.Minutes => "min", Goal.Times => _do.IsSlayer ? "tasks" : "times", Goal.Gold => "GP", Goal.Knowledge => "knowledge", _ => "" };
+        // "sell [item] keep [n]", "a skill reaches [skill] [level n]", "a technique reaches [technique] [level n]", "the bank holds [n] [item]"
+        bool targetFirst = sell || g == Goal.Level || courseTech;
         _goalRow.MoveChild(_target.Button, targetFirst ? 2 : 4);
 
         if (game != null && sell)
@@ -679,6 +689,14 @@ sealed partial class QueueWindow
             _target.Placeholder = "Choose a skill";
             _target.SetItems(skills, skills.Any(x => x.Id == cur) ? cur : skills.FirstOrDefault()?.Id);
             _target.Disabled = skills.Count <= 1;
+        }
+        else if (game != null && a != null && courseTech)
+        {
+            string? cur = select ?? _target.SelectedId;
+            var techs = Finesse.CourseTechniques(game, a)
+                .Select(t => new PickItem(t.Technique.Id, t.Technique.DisplayName.ToString(), t.Technique.Icon, Note: $"level {t.Experience.Level}")).ToList();
+            _target.Placeholder = "Choose a technique";
+            _target.SetItems(techs, techs.Any(x => x.Id == cur) ? cur : techs.FirstOrDefault()?.Id);
         }
         else if (game != null && a != null && g is Goal.BankCount or Goal.MoreItems)
         {
@@ -753,9 +771,18 @@ sealed partial class QueueWindow
             case Goal.Times: SetAmount(1, 10_000_000, 100); break;
             case Goal.Minutes: SetAmount(1, 100_000, 60); break;
             case Goal.Gold: SetAmount(1, 2_000_000_000, (int)Math.Min(2_000_000_000, ShopSource.Gp(game) + 100_000)); break;
-            case Goal.Technique when _do.SelectedTech is { } tech:
+            case Goal.Technique when (_do.SelectedTech ?? (id != null ? Finesse.Technique(game, id) : null)) is { } tech:
                 int tl = tech.Experience.Level, tc = tech.Experience.LevelCap;
                 SetAmount(Math.Min(tl + 1, tc), tc, Math.Min(tl + 1, tc));
+                break;
+            case Goal.MinorNodes when _do.Selected is ActionRef sa && Queue.Constellation(game, sa) is { } con:
+                int nodes = con.Constellation.MinorNodeUnlockKnowledge.Count;
+                SetAmount(1, Math.Max(1, nodes), Math.Min(con.AvailableMinorNodeCount + 1, Math.Max(1, nodes)));
+                break;
+            case Goal.Knowledge when _do.Selected is ActionRef ka && Queue.Constellation(game, ka) is { } kc:
+                // The knowledge that opens the next minor node, or a little more than now past the last one.
+                int next = Queue.NodeKnowledge(kc.Constellation, kc.AvailableMinorNodeCount + 1);
+                SetAmount(1, 100_000_000, next > 0 ? next : Math.Ceiling(kc.Knowledge) + 1000);
                 break;
             default: UpdateSummary(); break;
         }
@@ -798,7 +825,7 @@ sealed partial class QueueWindow
         if (game == null) { _summary.Text = ""; return; }
         if (s == null)
         {
-            _summary.Text = _do.IsOpen ? "Choose a chest or pack to open." : _do.IsSell ? "Choose an item to sell." : _do.Selected == null ? "Choose what to do." : "Choose " + (SelectedGoal == Goal.Level ? "a skill." : "an item.");
+            _summary.Text = _do.IsOpen ? "Choose a chest or pack to open." : _do.IsSell ? "Choose an item to sell." : _do.Selected == null ? "Choose what to do." : "Choose " + (SelectedGoal == Goal.Level ? "a skill." : SelectedGoal == Goal.Technique ? "a technique." : "an item.");
             _summary.AddThemeColorOverride("font_color", Kit.Dim);
             return;
         }
@@ -891,6 +918,16 @@ sealed partial class QueueWindow
             if (s.Goal == Goal.BankCount && Queue.BankCount(game, s.Item) >= s.Amount)
                 warn.Add($"The bank already holds {Queue.BankCount(game, s.Item):N0} {s.ItemName}, so this step would be skipped.");
             if (s.Goal == Goal.BankCount) text += $" (have {Queue.BankCount(game, s.Item):N0})";
+            if (s.Goal == Goal.Technique && Finesse.Technique(game, s.Item) is { } stech && stech.Experience.Level >= s.Amount)
+                warn.Add($"{s.ItemName} is already level {stech.Experience.Level}, so this step would be skipped.");
+            if (s.Goal is Goal.Knowledge or Goal.MinorNodes && Queue.Constellation(game, s.Action) is { } scon)
+            {
+                int knowNeed = s.Goal == Goal.Knowledge ? s.Amount : Queue.NodeKnowledge(scon.Constellation, s.Amount);
+                text += $" ({scon.Knowledge:N0} knowledge now" + (s.Goal == Goal.MinorNodes && knowNeed > 0 ? $", node {s.Amount} opens at {knowNeed:N0}" : "") + ")";
+                if (knowNeed < 0) warn.Add($"{s.ItemName} has {scon.Constellation.MinorNodeUnlockKnowledge.Count} minor nodes, so this step would be skipped.");
+                else if (scon.Knowledge >= knowNeed) warn.Add($"{s.ItemName} has that much knowledge already, so this step would be skipped.");
+                if (s.Goal == Goal.MinorNodes) text += ". You unlock the node yourself on the Astrology page; the step stops once you can";
+            }
             if (_beltRow.Visible && _queue.SetOf(s) is BeltSet bset)
             {
                 text += $". Puts on toolbelt set {bset.Name}";
@@ -966,9 +1003,23 @@ sealed partial class QueueWindow
         }
         if (s.Goal == Goal.Technique)
         {
-            if (_do.SelectedTech is not { } tech) return null;
-            s.Item = tech.Technique.Id;
-            s.ItemName = tech.Technique.DisplayName.ToString();
+            if (_do.SelectedTech is { } tech)
+            {
+                s.Item = tech.Technique.Id;
+                s.ItemName = tech.Technique.DisplayName.ToString();
+            }
+            else if (_target.Selected is PickItem t)
+            {
+                s.Item = t.Id;
+                s.ItemName = t.Text;
+            }
+            else return null;
+        }
+        if (s.Goal is Goal.Knowledge or Goal.MinorNodes)
+        {
+            if (KitGame.Current is not Game bg || Queue.Constellation(bg, a) is not { } con) return null;
+            s.Item = a.Target;
+            s.ItemName = con.Constellation.DisplayName.ToString();
         }
         return s;
     }
@@ -1424,7 +1475,8 @@ sealed partial class QueueWindow
         _optGauntlet = Setting(kids, "Wear a slayer gauntlet on slayer tasks", "When a combat step's monster is one of your slayer tasks. Your gloves go back on after.", s => s.SlayerGauntlet, (s, v) => s.SlayerGauntlet = v);
         _gearKids = Indent(kids, 28);
         g.AddChild(_gearKids);
-        Setting(g, "Stop a combat step when its food runs out", "The food selected for the fight. The queue goes on to the next step.", s => s.FoodGuard, (s, v) => s.FoodGuard = v);
+        Setting(g, "Switch food when a fight's food runs out", "Other food from the bank goes on: the fight's bonus food first, then the biggest heal (never thieving or agility bonus food, or food hidden in the game's food list). With none left, When a step runs out under Thieving and agility decides; Keep going stops the step.", s => s.FoodGuard, (s, v) => s.FoodGuard = v);
+        Setting(g, "Put on more ammo when it runs out", "Arrows or bolts from the bank that the weapon fires, the strongest against the monster first. With none left, the step stops.", s => s.AmmoSwap, (s, v) => s.AmmoSwap = v);
 
         BuildFinesseOptions(_optPages[2]);
 
@@ -1463,7 +1515,7 @@ sealed partial class QueueWindow
         grid.AddChild(Kit.Label("Eat first", null, 13, "Dim"));
         grid.AddChild(_eatOrder);
         _foodOut = new OptionButton { CustomMinimumSize = new Vector2(400, 0),
-            TooltipText = "For steps in the queue. Healing food is the food under Heals with." };
+            TooltipText = "For steps in the queue, and combat steps once no other food is left. Healing food is the food under Heals with." };
         _foodOut.AddItem("Keep going (the game eats the bonus food)");
         _foodOut.AddItem("Stop the step and go on to the next one");
         _foodOut.AddItem("Make more healing food, then come back");
@@ -2198,7 +2250,10 @@ sealed partial class QueueWindow
     void Rebuild()
     {
         var st = _queue.State;
-        _run.Text = st.Running ? "Pause" : "Start";
+        _run.Text = st.Running ? "Pause" : _queue.CanResume ? "Resume" : "Start";
+        _run.TooltipText = st.Running ? "Stop where it is. Resume carries on with the same step, keeping its count and timer."
+            : _queue.CanResume ? "Carry on from where it paused. To start over from the top, use Run from here on step 1."
+            : "Run the steps from the top.";
         _undo.Disabled = _queue.UndoWhat.Length == 0;
         _undo.TooltipText = _queue.UndoWhat.Length == 0 ? "Nothing to undo" : "Undo: " + _queue.UndoWhat;
         RefreshQueuePick();

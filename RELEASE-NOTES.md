@@ -2,6 +2,15 @@ Extract the zips into the Melvor Idle 2 game folder (next to the game's program)
 
 Already using Melvor Mod Loader? Keep it and extract only the mod zips you want. Astrolabe mods now run on either loader. Update all Astrolabe mods together with this release.
 
+## 0.5.7
+- Course 0.15.0: Pause keeps your place: Resume carries on with the same step, count and timer kept.
+- Course 0.15.0: fixed "done N times" steps showing a negative count after a restart or the title screen.
+- Course 0.15.0: Astrology steps can stop at an amount of knowledge, or when the next minor node can be unlocked.
+- Course 0.15.0: agility course steps can stop when the technique the course trains reaches a level.
+- Course 0.15.0: combat switches to other food from the bank when the fight's food runs out, and puts on more arrows or bolts when they run out.
+- Course 0.15.0: toolbelt sets can take an item off a slot (the stealth potion for easy targets).
+- Loader 0.5.7: a Support on Ko-fi button at the bottom of the Mods menu (F1).
+
 ## 0.5.6
 Works with game 0.11.8.
 - Logbook 0.4.4: the Welcome Back summary scrolls side to side when it doesn't fit, no need to lower your UI scale.

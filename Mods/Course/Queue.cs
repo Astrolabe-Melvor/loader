@@ -27,6 +27,8 @@ public enum Goal
     Gold,         // until you have N GP (Most GP steps)
     Technique,    // until an Agility technique (Item) reaches level N
     Observed,     // Astrology: until an observation (Item, an event) has been seen N times; it opens Opens
+    Knowledge,    // Astrology: until the constellation studied (Item) has N knowledge
+    MinorNodes,   // Astrology: until the constellation studied (Item) has enough knowledge to unlock minor node N
 }
 
 /// <summary>Most GP and Fastest XP: what the picked actions may use from the bank.</summary>
@@ -80,8 +82,13 @@ public sealed class Step
     /// <summary>It was running (or had run) when "Run from here" passed over it: stopped early, not "not run".</summary>
     public bool PassedAfterStart { get; set; }
     public int StartCount { get; set; }
-    public long StartTimes { get; set; }
     public DateTime StartedUtc { get; set; }
+    /// <summary>Times goal: actions (kills, slayer tasks) done while this was the step the queue was on. Counted as
+    /// they happen and saved, so a game restart or going to the title screen carries on from the same count.</summary>
+    public long TimesDone { get; set; }
+    /// <summary>More-items goal while the queue is paused: what it had gained at Pause, so items that come in
+    /// meanwhile don't count. Null while it runs.</summary>
+    public int? Held { get; set; }
 
     /// <summary>Reached its goal (not skipped, not passed over by "Run from here").</summary>
     [JsonIgnore] public bool Finished { get; set; }
@@ -146,6 +153,8 @@ public sealed class Step
         Goal.Gold => $"until you have {Amount:N0} GP",
         Goal.Technique => $"until {ItemName} reaches level {Amount}",
         Goal.Observed => $"until you observe {ItemName}" + (Opens != null ? $" (opens {Opens.Label})" : ""),
+        Goal.Knowledge => $"until {ItemName} has {Amount:N0} knowledge",
+        Goal.MinorNodes => $"until {ItemName} can unlock minor node {Amount}",
         _ => "",
     };
 
@@ -158,6 +167,8 @@ public sealed class Step
     {
         Begun = Done = PassedOver = PassedAfterStart = Waiting = Finished = false;
         State = "";
+        TimesDone = 0;
+        Held = null;
         Restarts = Tries = 0;
         RetryAt = LastRestart = BestCheckAt = 0;
         Resolved = null;
@@ -172,12 +183,16 @@ public sealed class QueueState
     public string Name { get; set; } = "";
     public List<Step> Steps { get; set; } = new();
     public bool Running { get; set; }
+    /// <summary>When Pause was pressed (or the queue paused itself); null when it isn't paused. Resume carries on from
+    /// there: the step keeps its count, its timer leaves out the paused time.</summary>
+    public DateTime? PausedUtc { get; set; }
     public bool Loop { get; set; }
     /// <summary>Done while a step waits for materials and after the queue ends. Null: leave the game as it is.</summary>
     public ActionRef? Idle { get; set; }
 
     public bool Alerts { get; set; } = true;      // sound and taskbar flash when it finishes or gets stuck
-    public bool FoodGuard { get; set; } = true;   // stop a combat step when the selected food runs out
+    public bool FoodGuard { get; set; } = true;   // a combat step whose food runs out puts on other food from the bank
+    public bool AmmoSwap { get; set; } = true;    // a combat step whose ammo runs out puts on more from the bank
     public bool BankGuard { get; set; } = true;   // pause when the bank is full
     public bool Hud { get; set; } = true;         // show the current step in a corner of the screen
     public bool PageButton { get; set; } = true;   // a Queue button on the game's skill pages
@@ -276,9 +291,6 @@ sealed class Queue
         if (_offline) _pendingChanged = true;
         else Changed?.Invoke();
     }
-
-    // Finished actions per skill entity, counted from the game's own "action performed" event (Times goal).
-    static readonly Dictionary<string, long> s_performed = new();
 
     public QueueState State { get; private set; } = new();
     public string Status { get; private set; } = "Not running";
@@ -438,7 +450,7 @@ sealed class Queue
         State = Read(LiveFile) ?? new QueueState();
         Starter.SelfBuys = State.SelfBuys;
         LoadHistory();
-        Status = State.Running ? "Resuming" : "Not running";
+        Status = State.Running ? "Resuming" : CanResume ? "Paused" : "Not running";
         Notify();
     }
 
@@ -458,7 +470,7 @@ sealed class Queue
         catch (Exception e) { _log($"Could not save {Path.GetFileName(file)}: {e.Message}"); }
     }
 
-    public void Save() { if (HasCharacter) Write(LiveFile, State); }
+    public void Save() { _countDirty = false; if (HasCharacter) Write(LiveFile, State); }
 
     public IEnumerable<string> SavedNames() =>
         Directory.Exists(SavedFolder)
@@ -556,7 +568,7 @@ sealed class Queue
             State = new QueueState
             {
                 Name = q.Name, Loop = q.Loop, Idle = q.Idle, Steps = q.Steps.Select(s => s.Copy()).ToList(),
-                Alerts = o.Alerts, FoodGuard = o.FoodGuard, BankGuard = o.BankGuard, Hud = o.Hud, AutoGear = o.AutoGear, SkillGear = o.SkillGear, WeaponRestore = o.WeaponRestore, OffhandRestore = o.OffhandRestore, SlotRestore = o.SlotRestore, SlayerGauntlet = o.SlayerGauntlet, Belts = o.Belts,
+                Alerts = o.Alerts, FoodGuard = o.FoodGuard, AmmoSwap = o.AmmoSwap, BankGuard = o.BankGuard, Hud = o.Hud, AutoGear = o.AutoGear, SkillGear = o.SkillGear, WeaponRestore = o.WeaponRestore, OffhandRestore = o.OffhandRestore, SlotRestore = o.SlotRestore, SlayerGauntlet = o.SlayerGauntlet, Belts = o.Belts,
                 SlayerSkip = o.SlayerSkip, SlayerExtend = o.SlayerExtend, SlayerReserve = o.SlayerReserve, SlayerRerollLocked = o.SlayerRerollLocked, SlayerAlways = o.SlayerAlways, FinesseGear = o.FinesseGear, FinesseFood = o.FinesseFood, FinesseFloor = o.FinesseFloor, HudX = o.HudX, HudY = o.HudY, HudMin = o.HudMin,
                 FoodSkip = o.FoodSkip, FoodAllow = o.FoodAllow, HealBiggestFirst = o.HealBiggestFirst, FoodOut = o.FoodOut, FoodMake = o.FoodMake, FoodMakeAmount = o.FoodMakeAmount, FoodSelfFund = o.FoodSelfFund, SelfBuys = o.SelfBuys, RareEvents = o.RareEvents, PageButton = o.PageButton, RemoveFinished = o.RemoveFinished, HistoryLimit = o.HistoryLimit, HistoryFlags = o.HistoryFlags, HistorySeen = o.HistorySeen, RewardRestore = o.RewardRestore,
             };
@@ -854,11 +866,58 @@ sealed class Queue
             if (from >= 0 && i < from) { s.Done = true; s.PassedOver = !finished; s.PassedAfterStart = !finished && started; }
         }
         State.Running = true;
+        State.PausedUtc = null;
         Status = "Starting";
         Note(from > 0 ? $"Queue started from step {from + 1}" : "Queue started");
     });
 
-    public void Pause() => Edit(() => { State.Running = false; Status = "Paused"; foreach (Step s in State.Steps) s.Waiting = false; Note("Queue paused"); });
+    public void Pause() => Edit(() => { PauseNow("Paused"); Note("Queue paused"); });
+
+    /// <summary>Paused with a step part done: Resume carries on with it instead of starting the queue over.</summary>
+    public bool CanResume => !State.Running && State.PausedUtc != null && State.Steps.Any(x => x.Begun && !x.Done);
+
+    /// <summary>
+    /// Stops the queue where it is, keeping each started step's progress: the count so far, and for a more-items goal
+    /// what it had gained (items that come in while paused don't count). The action the game is doing carries on.
+    /// </summary>
+    void PauseNow(string status)
+    {
+        State.Running = false;
+        State.PausedUtc = UtcNow;
+        Status = status;
+        Step? cur = CurrentSteps().FirstOrDefault();
+        foreach (Step s in State.Steps)
+        {
+            s.Waiting = false;
+            if (!s.Begun || s.Done) continue;
+            if (s.Goal == Goal.MoreItems && _game != null) s.Held ??= BankCount(_game, s.Item) - s.StartCount;
+            if (s == cur) s.State = "paused";
+        }
+    }
+
+    /// <summary>
+    /// Carries on after a pause: the step it was on starts its action again (with its gear and toolbelt) and keeps
+    /// its progress. A timed step's clock leaves out the time it was paused.
+    /// </summary>
+    public void Resume() => Edit(() =>
+    {
+        if (State.PausedUtc is not DateTime at) return;
+        TimeSpan away = UtcNow - at;
+        if (away < TimeSpan.Zero) away = TimeSpan.Zero;
+        foreach (Step s in State.Steps)
+        {
+            if (!s.Begun || s.Done) continue;
+            s.StartedUtc += away;
+            s.Waiting = true;
+            s.RetryAt = 0;
+            if (s.State == "paused") s.State = "";
+        }
+        State.PausedUtc = null;
+        State.Running = true;
+        Status = "Resuming";
+        Note("Queue resumed");
+        Settle();
+    });
 
     // ---- reading the game ----
 
@@ -886,9 +945,22 @@ sealed class Queue
         return 0;
     }
 
-    static long Performed(string entityId)
+    bool _countDirty;
+    double _countSaveAt;
+
+    /// <summary>One action done (a kill, a finished slayer task): counts for the Times goal of the step the queue is
+    /// on, when it is that step's kind of action. Not while paused, and not for a step waiting under a refill above
+    /// it. Raised by the game, also on the thread that catches up on time away.</summary>
+    void Counted(string key)
     {
-        lock (s_performed) return s_performed.TryGetValue(entityId, out long n) ? n : 0;
+        lock (_gate)
+        {
+            if (!State.Running) return;
+            Step? s = State.Steps.FirstOrDefault(x => !x.Done);
+            if (s is not { Begun: true, Waiting: false, Goal: Goal.Times } || s.CountKey != key) return;
+            s.TimesDone++;
+            _countDirty = true;
+        }
     }
 
     void Hook(Game game)
@@ -904,21 +976,49 @@ sealed class Queue
             {
                 // Raised for every finished action (also on the offline thread); sub-steps like hunting's tracking are skipped.
                 if (e.IsSubAction || sender is not ActionComponent c || c.Entity is GamesByMalcs.Melvor2.Entities.Combat.CombatEntity) return;
-                lock (s_performed) s_performed[c.Entity.Id] = (s_performed.TryGetValue(c.Entity.Id, out long n) ? n : 0) + 1;
+                Counted(c.Entity.Id);
             });
             // Combat does not report "action performed"; a kill is its action.
             var combat = game.Entities.GetAllObjects().OfType<GamesByMalcs.Melvor2.Entities.Combat.CombatEntity>().FirstOrDefault();
             if (combat != null)
-                combat.Enemy.Killed += (_, _) => { lock (s_performed) s_performed[combat.Id] = (s_performed.TryGetValue(combat.Id, out long n) ? n : 0) + 1; };
+                combat.Enemy.Killed += (_, _) => Counted(combat.Id);
             // Finished slayer tasks, for "Slayer tasks: N tasks done".
             var tasks = Slayer.Component(game);
             if (tasks != null)
-                tasks.TaskCompleted += (_, _) => { lock (s_performed) s_performed[Slayer.DoneKey] = (s_performed.TryGetValue(Slayer.DoneKey, out long n) ? n : 0) + 1; };
+                tasks.TaskCompleted += (_, _) => Counted(Slayer.DoneKey);
         }
         catch (Exception ex) { _log("Times goal unavailable: " + ex.Message); }
     }
 
-    static int Count(Game game, Step s) => s.Goal is Goal.BankCount or Goal.MoreItems ? BankCount(game, s.Item) : 0;
+    static int Count(Game game, Step s) =>
+        s.Goal is Goal.BankCount or Goal.MoreItems ? BankCount(game, s.Item)
+        : s.Goal is Goal.Knowledge or Goal.MinorNodes ? (int)Math.Max(0, Knowledge(game, s))
+        : 0;
+
+    /// <summary>More-items goal: gained since the step began (frozen while paused).</summary>
+    static int Gained(Game game, Step s) => s.Held ?? BankCount(game, s.Item) - s.StartCount;
+
+    /// <summary>How long the step has run: up to Pause while the queue is paused (Resume moves the start on by the pause).</summary>
+    TimeSpan Elapsed(Step s) => (!State.Running && State.PausedUtc is DateTime p ? p : UtcNow) - s.StartedUtc;
+
+    // ---- Astrology ----
+
+    /// <summary>The constellation an Astrology action studies, with its knowledge and minor nodes (null: not a study action).</summary>
+    public static GamesByMalcs.Melvor2.Entities.Astrology.ActiveAstrologyConstellation? Constellation(Game game, ActionRef a) =>
+        (Starter.Component(game, a) as GamesByMalcs.Melvor2.Entities.Astrology.AstrologyActionComponent)?
+            .ActiveConstellations.FirstOrDefault(kv => kv.Key.Id == a.Target).Value;
+
+    static GamesByMalcs.Melvor2.Entities.Astrology.ActiveAstrologyConstellation? Constellation(Game game, Step s) => Constellation(game, s.Action);
+
+    static double Knowledge(Game game, Step s) => Constellation(game, s)?.Knowledge ?? 0;
+
+    /// <summary>Knowledge that opens minor node <paramref name="n"/> (1 = the first), or -1 past the last one.</summary>
+    public static int NodeKnowledge(GamesByMalcs.Melvor2.Entities.Astrology.AstrologyConstellation c, int n) =>
+        n >= 1 && n <= c.MinorNodeUnlockKnowledge.Count ? c.MinorNodeUnlockKnowledge[n - 1] : -1;
+
+    /// <summary>Knowledge the step is aiming for: its amount, or what opens its minor node.</summary>
+    static double KnowledgeGoal(Game game, Step s) =>
+        s.Goal == Goal.MinorNodes ? (Constellation(game, s) is { } c ? NodeKnowledge(c.Constellation, s.Amount) : -1) : s.Amount;
 
     /// <summary>How far the step is, e.g. "312 / 1,006".</summary>
     public string Progress(Game? game, Step s)
@@ -935,8 +1035,21 @@ sealed class Queue
                 }
             case Goal.MoreItems:
                 {
-                    int got = s.Begun ? BankCount(game, s.Item) - s.StartCount : 0;
+                    int got = s.Begun ? Gained(game, s) : 0;
                     return $"{got:N0} / {s.Amount:N0}{Eta(s, got, s.Amount - got)}";
+                }
+            case Goal.Knowledge:
+                {
+                    double k = Knowledge(game, s);
+                    return $"{k:N0} / {s.Amount:N0} knowledge{Eta(s, (int)k - s.StartCount, (int)Math.Ceiling(s.Amount - k))}";
+                }
+            case Goal.MinorNodes:
+                {
+                    var c = Constellation(game, s);
+                    if (c == null) return "";
+                    double k = c.Knowledge, need = NodeKnowledge(c.Constellation, s.Amount);
+                    if (need < 0) return $"it has {c.Constellation.MinorNodeUnlockKnowledge.Count} minor nodes";
+                    return $"{Math.Min(c.AvailableMinorNodeCount, s.Amount)} / {s.Amount} open, {k:N0} / {need:N0} knowledge{Eta(s, (int)k - s.StartCount, (int)Math.Ceiling(need - k))}";
                 }
             case Goal.Technique:
                 return $"level {Finesse.Technique(game, s.Item)?.Experience.Level ?? 0} / {s.Amount}";
@@ -947,10 +1060,10 @@ sealed class Queue
                     long gp = ShopSource.Gp(game);
                     return $"{gp:N0} / {s.Amount:N0} GP";
                 }
-            case Goal.Times: return $"{(s.Begun ? Performed(s.CountKey) - s.StartTimes : 0):N0} / {s.Amount:N0}";
+            case Goal.Times: return $"{(s.Begun ? s.TimesDone : 0):N0} / {s.Amount:N0}";
             case Goal.Minutes:
                 if (!s.Begun) return $"{s.Amount} min";
-                double left = s.Amount - (UtcNow - s.StartedUtc).TotalMinutes;
+                double left = s.Amount - Elapsed(s).TotalMinutes;
                 return left > 0 ? $"{Math.Ceiling(left)} min left" : "done";
             default: return "";
         }
@@ -960,7 +1073,7 @@ sealed class Queue
     string Eta(Step s, int gained, int left)
     {
         if (!s.Begun || s.Done || gained <= 0 || left <= 0) return "";
-        double minutes = (UtcNow - s.StartedUtc).TotalMinutes;
+        double minutes = Elapsed(s).TotalMinutes;
         if (minutes < 1) return "";
         double eta = left / (gained / minutes);
         return eta < 1 ? "  ~1 min left" : eta < 120 ? $"  ~{Math.Ceiling(eta)} min left"
@@ -999,7 +1112,7 @@ sealed class Queue
         switch (s.Goal)
         {
             case Goal.Minutes:
-                return Math.Max(0, s.Amount - (s.Begun ? (UtcNow - s.StartedUtc).TotalMinutes : 0)) / 60;
+                return Math.Max(0, s.Amount - (s.Begun ? Elapsed(s).TotalMinutes : 0)) / 60;
             case Goal.Level:
                 {
                     string skill = s.Skill.Length > 0 ? s.Skill : s.Action.Entity;
@@ -1020,7 +1133,7 @@ sealed class Queue
             case Goal.MoreItems:
                 {
                     int have = bankAt.TryGetValue(s.Item, out int b) ? b : BankCount(game, s.Item);
-                    int got = s.Goal == Goal.MoreItems && s.Begun ? BankCount(game, s.Item) - s.StartCount : 0;
+                    int got = s.Goal == Goal.MoreItems && s.Begun ? Gained(game, s) : 0;
                     int left = s.Goal == Goal.BankCount ? s.Amount - have : s.Amount - got;
                     bankAt[s.Item] = have + Math.Max(0, left);
                     if (left <= 0) return 0;
@@ -1033,10 +1146,33 @@ sealed class Queue
                 }
             case Goal.Times:
                 {
-                    long done = s.Begun ? Performed(s.CountKey) - s.StartTimes : 0;
+                    long done = s.Begun ? s.TimesDone : 0;
                     long left = s.Amount - done;
                     if (left <= 0) return 0;
                     return rate != null && rate.Sec > 0 ? left * rate.Sec / 3600 : null;
+                }
+            case Goal.Technique:
+                {
+                    var tech = Finesse.Technique(game, s.Item);
+                    if (tech == null) return null;
+                    double to = tech.Experience.Table.GetXpForLevel(Math.Min(s.Amount, tech.Experience.LevelCap));
+                    double left = to - tech.Experience.Xp;
+                    if (left <= 0) return 0;
+                    double perHour = Finesse.TechXpHourFor(game, act, tech);
+                    return perHour > 0 ? left / perHour : null;
+                }
+            case Goal.Knowledge:
+            case Goal.MinorNodes:
+                {
+                    // Knowledge only grows on the constellation studied: its pace so far, else knowledge per study over the study time.
+                    var c = Constellation(game, s);
+                    if (c == null) return null;
+                    double left = KnowledgeGoal(game, s) - c.Knowledge;
+                    if (KnowledgeGoal(game, s) < 0) return null;
+                    if (left <= 0) return 0;
+                    if (s.Begun && Pace(s, (int)c.Knowledge - s.StartCount) is double pace) return left / pace;
+                    double per = c.Stats.Knowledge.Value, ms = c.Stats.Interval.Value;
+                    return per > 0 && ms > 0 ? left / per * ms / 3_600_000 : null;
                 }
             default:
                 return null;
@@ -1046,7 +1182,7 @@ sealed class Queue
     /// <summary>Items an hour since the step began, once it has run a minute (null before).</summary>
     double? Pace(Step s, int gained)
     {
-        double hours = (UtcNow - s.StartedUtc).TotalHours;
+        double hours = Elapsed(s).TotalHours;
         return hours >= 1.0 / 60 && gained > 0 ? gained / hours : null;
     }
 
@@ -1072,12 +1208,15 @@ sealed class Queue
     {
         Goal.Level => Level(game, s.Skill) >= s.Amount,
         Goal.BankCount => BankCount(game, s.Item) >= s.Amount,
-        Goal.MoreItems => s.Begun && BankCount(game, s.Item) - s.StartCount >= s.Amount,
-        Goal.Minutes => s.Begun && (UtcNow - s.StartedUtc).TotalMinutes >= s.Amount,
-        Goal.Times => s.Begun && Performed(s.CountKey) - s.StartTimes >= s.Amount,
+        Goal.MoreItems => s.Begun && Gained(game, s) >= s.Amount,
+        Goal.Minutes => s.Begun && Elapsed(s).TotalMinutes >= s.Amount,
+        Goal.Times => s.Begun && s.TimesDone >= s.Amount,
         Goal.Gold => ShopSource.Gp(game) >= s.Amount,
         Goal.Technique => (Finesse.Technique(game, s.Item)?.Experience.Level ?? 0) >= s.Amount,
         Goal.Observed => Observed(game, s),
+        Goal.Knowledge => Knowledge(game, s) >= s.Amount,
+        // Past the last node there is nothing to wait for.
+        Goal.MinorNodes => Constellation(game, s) is { } c && (c.AvailableMinorNodeCount >= s.Amount || NodeKnowledge(c.Constellation, s.Amount) < 0),
         _ => false,
     };
 
@@ -1271,9 +1410,8 @@ sealed class Queue
             if (!_bankFullNoted)
             {
                 _bankFullNoted = true;
-                State.Running = false;
-                Status = "Paused: the bank is full";
-                Raise("Paused: the bank is full. Make room (or add a Sell step) and press Start.");
+                PauseNow("Paused: the bank is full");
+                Raise("Paused: the bank is full. Make room (or add a Sell step) and press Resume.");
                 Save();
                 Notify();
             }
@@ -1303,6 +1441,8 @@ sealed class Queue
 
         Status = string.Join("  +  ", after.Select(s => $"{Label(s)}: {(s.State.Length > 0 ? s.State : "starting")}"));
         if (changed) { Save(); Notify(); }
+        // A Times goal's count changes without anything else changing: save it now and then, so closing the game keeps it.
+        else if (_countDirty && now >= _countSaveAt) { _countSaveAt = now + 30; Save(); }
     }
 
     /// <summary>"Woodcutting: Mahogany Tree", or for a train-a-skill step "Train Woodcutting (Mahogany Tree)".</summary>
@@ -1370,7 +1510,7 @@ sealed class Queue
             return true;
         }
 
-        if (!s.Begun && s.Goal is Goal.Level or Goal.BankCount or Goal.Gold or Goal.Technique or Goal.Observed && Reached(game, s))
+        if (!s.Begun && s.Goal is Goal.Level or Goal.BankCount or Goal.Gold or Goal.Technique or Goal.Observed or Goal.Knowledge or Goal.MinorNodes && Reached(game, s))
             return Done(s, $"{s.Action.Label}: goal already met", "already met");
 
         bool switched = false;
@@ -1434,13 +1574,18 @@ sealed class Queue
         // Self-funded: out of what this step gathered, so gather more before making again.
         if (s.IsBest && s.Funding == Funding.Self && SelfFund(game, s, act, index, now)) return true;
 
+        // Back from a pause: items gained from here count again, on top of what it had.
+        if (s.Begun && s.Held is int held) { s.StartCount = BankCount(game, s.Item) - held; s.Held = null; }
+
         if (!s.Begun || s.Waiting)
         {
             if (now < s.RetryAt) return switched;
             // Waiting for healing food (the idle action runs meanwhile).
             if (s.FoodWait)
             {
-                if (Finesse.Handles(game, act.Entity) && Finesse.OutOfHealing(game, State.FoodRules))
+                bool none = Finesse.Handles(game, act.Entity) ? Finesse.OutOfHealing(game, State.FoodRules)
+                    : Gear.IsCombat(game, act.Entity) && CombatSetup.NextFood(game) == null;
+                if (none)
                 {
                     s.RetryAt = now + RetryWait;
                     return switched;
@@ -1528,7 +1673,8 @@ sealed class Queue
                 s.Begun = true;
                 s.StartedUtc = UtcNow;
                 s.StartCount = Count(game, s);
-                s.StartTimes = Performed(s.CountKey);
+                s.TimesDone = 0;
+                s.Held = null;
                 Note($"Step {index + 1}: {Label(s)}, {s.GoalText()}");
             }
             s.Waiting = false;
@@ -1566,11 +1712,22 @@ sealed class Queue
             && Finesse.OutOfHealing(game, State.FoodRules))
             return OutOfHealingFood(game, s, act, index, now);
 
-        // Combat: stop before running out of food leaves the character fighting with nothing to eat.
+        // Combat: the fight's food ran out. Other food from the bank goes on; with none left, Options decide (a fight
+        // never carries on with nothing to eat).
         if (State.FoodGuard && OutOfFood(game, act))
         {
+            string ate = CombatSetup.SwapFood(game);
+            if (ate.Length > 0) { Note($"{Label(s)}: out of food, {ate}"); return true; }
+            return OutOfCombatFood(game, s, act, index, now);
+        }
+
+        // Combat: out of arrows or bolts, so the weapon can't attack. More from the bank, the strongest first.
+        if (State.AmmoSwap && Gear.IsCombat(game, act.Entity) && CombatSetup.OutOfAmmo(game))
+        {
+            string ammo = CombatSetup.MoreAmmo(game, act);
+            if (ammo.Length > 0) { Note($"{Label(s)}: out of ammo, {ammo}"); return true; }
             Starter.Component(game, act)?.TryStop(true);
-            return Skip(s, $"{Label(s)}: stopped, out of food");
+            return Skip(s, $"{Label(s)}: stopped, out of ammo");
         }
 
         if (!Starter.IsRunning(game, act))
@@ -1624,6 +1781,15 @@ sealed class Queue
                 return Skip(s, $"{Label(s)}: stopped, out of healing food and none it can make");
         }
         return false;
+    }
+
+    /// <summary>A combat step's food ran out and the bank has no other: make more or wait, as Options say for thieving
+    /// and agility; otherwise stop the step.</summary>
+    bool OutOfCombatFood(Game game, Step s, ActionRef act, int index, double now)
+    {
+        if (State.FoodOut is FoodOut.MakeMore or FoodOut.Idle) return OutOfHealingFood(game, s, act, index, now);
+        Starter.Component(game, act)?.TryStop(true);
+        return Skip(s, $"{Label(s)}: stopped, out of food");
     }
 
     /// <summary>Healing food planned the way Options say: what to make, how many, and its steps.</summary>

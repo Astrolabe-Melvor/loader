@@ -229,6 +229,10 @@ sealed class BeltEditor
             var pick = new OptionButton { CustomMinimumSize = new Vector2(300, 0), Disabled = !si.Unlocked };
             pick.AddItem("leave as is");
             pick.SetItemMetadata(0, "");
+            pick.AddItem("take off (empty)");
+            pick.SetItemMetadata(1, Belts.Off);
+            bool off = bs?.Item == Belts.Off;
+            if (off) pick.Select(1);
             List<Item> items = Belts.ItemsFor(game!, skill!, si.Slot);
             Item? chosen = bs == null ? null : Catalog.FindItem(game!, bs.Item);
             if (chosen != null && !items.Contains(chosen)) items.Insert(0, chosen);
@@ -252,6 +256,16 @@ sealed class BeltEditor
 
             // What's there now, so you can see what "Put it on now" changes: green when it already matches.
             string now = si.Item == null ? "empty" : si.Item.DisplayName.ToString() + (si.Quantity > 1 ? $" ({si.Quantity:N0})" : "");
+            if (off)
+            {
+                var offLabel = Kit.Label(si.Item == null ? "same" : now, si.Item == null ? Kit.Good : Kit.Gold, 13);
+                offLabel.TooltipText = si.Item == null ? "Already empty." : $"Putting the set on takes {si.Item.DisplayName} off, back to the bank.";
+                offLabel.MouseFilter = Control.MouseFilterEnum.Pass;
+                _grid.AddChild(offLabel);
+                _grid.AddChild(Kit.Label("", Kit.Dim, 13));
+                _grid.AddChild(Kit.Label("", Kit.Dim, 12));
+                continue;
+            }
             var nowLabel = Kit.Label(chosen == null ? now : si.Item == chosen ? "same" : now, chosen == null ? Kit.Dim : si.Item == chosen ? Kit.Good : Kit.Gold, 13);
             nowLabel.TooltipText = chosen == null ? "Left as it is." : si.Item == chosen ? "Already on." : $"Putting the set on swaps this for {chosen.DisplayName}.";
             nowLabel.MouseFilter = Control.MouseFilterEnum.Pass;
@@ -270,7 +284,7 @@ sealed class BeltEditor
             else _grid.AddChild(Kit.Label(chosen == null ? "" : "not used up", Kit.Dim, 12));
         }
         if (!keepNote)
-            _note.Text = "A step that uses this set puts these on from the bank when it starts; \"leave as is\" slots aren't touched. "
+            _note.Text = "A step that uses this set puts these on from the bank when it starts; \"leave as is\" slots aren't touched, and \"take off\" slots are emptied. "
                 + "On now is yellow where putting the set on would change something. A consumable with a refill above 0 is refilled when it runs out: "
                 + "from the bank if there is some, otherwise the queue makes or gathers that many (and what they need) first, then goes back to the step.";
     }

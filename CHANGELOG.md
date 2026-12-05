@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.7
+- Course 0.15.0: Pause keeps your place. Resume carries on with the same step, keeping its count and timer (paused time, and items or actions that come in while paused, don't count). Pausing on a full bank works the same way. It used to start the step over (asked for on Nexus).
+- Course 0.15.0: a "done N times" step could show a negative count (-380 / 1000) after the game restarted or went to the title screen mid-step: the count came from a tally that started again at 0. The step now keeps its own count, saved with the queue, and only counts while it is the step being run (reported on Nexus).
+- Course 0.15.0: studying a constellation can stop when it has an amount of knowledge, or enough to unlock a minor node (you still pick the node yourself). The State column shows nodes open and knowledge, with time left.
+- Course 0.15.0: an agility course step can stop when the technique the course trains reaches a level (Evade trains Evading), not only Train a technique steps (asked for on Nexus).
+- Course 0.15.0: when a fight's food runs out, other food from the bank goes on (the fight's bonus food first, then the biggest heal; never thieving or agility bonus food, or food hidden in the game's food list) instead of the step stopping. With none left, it makes more, waits or stops, as the Thieving and agility food option says (asked for on Nexus).
+- Course 0.15.0: when arrows or bolts run out, the strongest in the bank that the weapon fires go on, scored against the monster; with none left the step stops. It used to keep fighting without attacking (asked for on Nexus).
+- Course 0.15.0: a toolbelt set can take an item out of a slot ("take off"), so a set for easy thieving targets can make sure the stealth potion is off (asked for on Nexus).
+- Loader 0.5.7: the Mods menu (F1) has a Support on Ko-fi button at the bottom. Astrolabe stays free.
+
 ## 0.5.6
 Checked against game 0.11.8: no mod used anything that changed. The wiki, Spyglass and Course's planner pick up the new data (Blessed Cores in Firemaking, the drop rate buffs, Ivory Athenaeum needing its gear) once the wiki is rebuilt.
 - Logbook 0.4.4: the game's Welcome Back summary scrolls side to side when its skill cards don't fit across the screen, instead of running off the sides (mouse wheel or the bar).

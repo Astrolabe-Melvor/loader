@@ -137,6 +137,22 @@ static class Finesse
     public static ActiveAgilityTechnique? Technique(Game game, string id) =>
         Agility(game)?.TechniquesComponent.ActiveTechniques.Values.FirstOrDefault(t => t.Technique.Id == id);
 
+    /// <summary>The techniques an agility course trains: on the step's path, or on any of its paths ("best path").</summary>
+    public static List<ActiveAgilityTechnique> CourseTechniques(Game game, ActionRef r)
+    {
+        var list = new List<ActiveAgilityTechnique>();
+        if (r.Target.StartsWith(TechPrefix) || Agility(game) is not { } ag || ag.Entity.Id != r.Entity) return list;
+        var c = ag.Courses.FirstOrDefault(kv => kv.Key.Id == r.Target).Value;
+        if (c == null) return list;
+        foreach (ActiveAgilityCoursePath p in c.ActivePaths.Values)
+        {
+            if (r.Area.Length > 0 && p.Path.Id != r.Area) continue;
+            try { foreach (var (tech, xp) in p.GetTechniqueExperience()) if (xp > 0 && !list.Contains(tech)) list.Add(tech); }
+            catch { }
+        }
+        return list;
+    }
+
     /// <summary>Technique XP per hour on a path: the technique's share of each finished run, over the expected time to finish.</summary>
     public static double TechXpHour(ActiveAgilityCoursePath path, ActiveAgilityTechnique tech)
     {
@@ -153,6 +169,15 @@ static class Finesse
             return reach <= 0 || attempt <= 0 ? 0 : xp / (attempt / reach) * 3_600_000;
         }
         catch { return 0; }
+    }
+
+    /// <summary>Technique XP per hour on an agility step's course: its path, or the best of its paths.</summary>
+    public static double TechXpHourFor(Game game, ActionRef r, ActiveAgilityTechnique tech)
+    {
+        if (Agility(game) is not { } ag) return 0;
+        var c = ag.Courses.FirstOrDefault(kv => kv.Key.Id == r.Target).Value;
+        if (c == null) return 0;
+        return c.ActivePaths.Values.Where(p => r.Area.Length == 0 || p.Path.Id == r.Area).Select(p => TechXpHour(p, tech)).DefaultIfEmpty(0).Max();
     }
 
     /// <summary>Courses (each with its best path for the technique in Area) by technique XP per hour.</summary>

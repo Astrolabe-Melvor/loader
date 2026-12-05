@@ -8,6 +8,7 @@ using System.Reflection;
 using GamesByMalcs.Melvor2;
 using GamesByMalcs.Melvor2.Components.Actions;
 using GamesByMalcs.Melvor2.Components.CombatAreas;
+using GamesByMalcs.Melvor2.Components.CombatFood;
 using GamesByMalcs.Melvor2.Components.CombatLevels;
 using GamesByMalcs.Melvor2.Components.Equipment;
 using GamesByMalcs.Melvor2.Components.Loadouts;
@@ -170,7 +171,7 @@ static class CombatSetup
     /// <summary>Average damage per second against the monsters with this weapon and stance, from the game's formulas.
     /// Modifiers that scale every weapon alike (prayers, potions) are left out; they do not change the ranking.
     /// Returns -1 for magic, where the spell decides the damage.</summary>
-    public static double Dps(Game game, List<Enemy> enemies, Weapon? weapon, AttackStance st, Item? offhand = null)
+    public static double Dps(Game game, List<Enemy> enemies, Weapon? weapon, AttackStance st, Item? offhand = null, Item? ammo = null)
     {
         CombatEntity? ce = Combat(game);
         if (ce == null || enemies.Count == 0) return -1;
@@ -198,6 +199,8 @@ static class CombatSetup
             if (CurrentOffhand(eq) is Item on && !removed.Contains(on) && on.Capabilities.TryGet<EquipmentCapability>(out EquipmentCapability onc)) gear.Remove(onc);
             if (!gear.Contains(oc)) gear.Add(oc);
         }
+        // Arrows or bolts being tried (the ones that ran out are gone already).
+        if (ammo != null && ammo.Capabilities.TryGet<EquipmentCapability>(out EquipmentCapability ac) && !gear.Contains(ac)) gear.Add(ac);
 
         double Stat(GamesByMalcs.Melvor2.Components.CombatStats.CombatStat s) => gear.Sum(g => g.Stats.GetCombatStatTotal(s));
         static int Lvl(CombatLevel l) => l.Component?.Level ?? 1;
@@ -241,6 +244,88 @@ static class CombatSetup
     {
         var picks = Owned(game).Where(w => w.Usable && w.Style == style).Select(w => BestStance(game, enemies, w)).Where(p => p != null).Select(p => p!);
         return picks.MaxBy(p => p.Dps);
+    }
+
+    // ---- running out mid-fight ----
+
+    /// <summary>
+    /// Food to fight with from the bank: the fight's own bonus food first, then the biggest heal. Never another skill's
+    /// bonus food (thieving sushi, agility soup: kept for their bonus) and never food hidden in the game's food list.
+    /// </summary>
+    public static Item? NextFood(Game game)
+    {
+        CombatEntity? ce = Combat(game);
+        ActionComponent? any = Catalog.AnyAction(game);
+        if (ce == null || any == null) return null;
+        FoodComponent fc = ce.Food;
+        Item? best = null;
+        bool bestBonus = false;
+        int bestHeal = -1;
+        foreach (var st in any.Inventory.Stacks)
+        {
+            if (st.Quantity <= 0 || !st.Item.Capabilities.TryGet<FoodCapability>(out FoodCapability f) || f == null) continue;
+            if (f.Bonuses != null && f.Bonuses.Component != fc) continue;
+            if (fc.IsItemHidden(st.Item) || any.Inventory.GetQuantity(st.Item) <= 0) continue;
+            bool bonus = f.Bonuses != null;
+            if (best == null || (bonus && !bestBonus) || (bonus == bestBonus && f.BaseHealing > bestHeal))
+            {
+                best = st.Item;
+                bestBonus = bonus;
+                bestHeal = f.BaseHealing;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>Selects <see cref="NextFood"/> for the fight. Returns what it did ("now eating Shark (240 in the bank)"), or "".</summary>
+    public static string SwapFood(Game game)
+    {
+        CombatEntity? ce = Combat(game);
+        Item? food = NextFood(game);
+        if (ce == null || food == null) return "";
+        ce.Food.SelectFood(food);
+        return ce.Food.SelectedFood?.Item == food ? $"now eating {food.DisplayName} ({Queue.BankCount(game, food.Id):N0} in the bank)" : "";
+    }
+
+    /// <summary>The weapon held needs arrows or bolts and none are on (they ran out), so it can't attack.</summary>
+    public static bool OutOfAmmo(Game game)
+    {
+        EquipmentComponent? eq = Combat(game)?.Equipment;
+        if (eq == null || eq.CurrentWeapon.Weapon.RequiredAmmoType is not { } t) return false;
+        return !eq.IsAmmoEquipped(t);
+    }
+
+    /// <summary>
+    /// Puts on the strongest ammo in the bank that the weapon held can fire and you can equip: the most damage against
+    /// the step's monsters in the stance you fight in, or the most valuable where that can't be worked out. All of the
+    /// stack goes on. Returns what it did ("put on 1,200 Mithril Arrows"), or "" when there is none.
+    /// </summary>
+    public static string MoreAmmo(Game game, ActionRef r)
+    {
+        CombatEntity? ce = Combat(game);
+        ActionComponent? any = Catalog.AnyAction(game);
+        if (ce == null || any == null) return "";
+        EquipmentComponent eq = ce.Equipment;
+        if (eq.CurrentWeapon.Weapon.RequiredAmmoType is not { } type) return "";
+        var fits = new List<Item>();
+        foreach (var st in any.Inventory.Stacks)
+            if (st.Quantity > 0 && st.Item.Capabilities.TryGet<EquipmentCapability>(out EquipmentCapability e) && e != null
+                && e.AmmoType == type && e.Requirements.AreMet && any.Inventory.GetQuantity(st.Item) > 0)
+                fits.Add(st.Item);
+        fits = fits.Distinct().ToList();
+        if (fits.Count == 0) return "";
+        List<Enemy> enemies = Enemies(game, r);
+        AttackStance stance = ce.Player.GetSelectedStance(eq.CurrentWeapon.Weapon.Type);
+        double Score(Item i) { try { return Dps(game, enemies, null, stance, null, i); } catch { return -1; } }
+        static double Value(Item i) => i.SellsFor != null ? i.SellsFor.Quantity : 0;
+        var scored = fits.Select(i => (Item: i, Dps: Score(i))).ToList();
+        Item pick = scored.All(x => x.Dps < 0) ? fits.OrderByDescending(Value).First()
+            : scored.OrderByDescending(x => x.Dps).ThenByDescending(x => Value(x.Item)).First().Item;
+        AvailableEquipmentSlot? at = eq.GetAvailableSlotsForItem(pick).FirstOrDefault();
+        if (at == null) return "";
+        int have = Queue.BankCount(game, pick.Id);
+        ce.ItemEquipping.EquipItem(pick, Math.Max(1, have), at.Slot.Slot);
+        return eq.IsAmmoEquipped(type) ? $"put on {have:N0} {pick.DisplayName}" : "";
     }
 
     // ---- applying at step start ----

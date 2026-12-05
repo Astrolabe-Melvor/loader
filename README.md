@@ -115,6 +115,10 @@ Theme variations: `Heading`, `Dim`, `ActionButton`, `Card`, `Ribbon`.
 
 The `MelvorModLoader` namespace types (`IMod`, `ModContext`, `GameAccess`, `ModWindow`, `KeyChord`) keep the same names and signatures as falorfrozen's Melvor Mod Loader, so mods built for it load on Astrolabe Loader, and Astrolabe's mods load on Melvor Mod Loader. Only one loader can be installed at a time. On Melvor Mod Loader, the Astrolabe Loader extras (mod health in the Mods menu, update check, Report a bug, the game-update check) are not there; the mods themselves work the same.
 
+## Support
+
+Astrolabe is free. If it saves you time and you want to chip in, you can tip on [Ko-fi](https://ko-fi.com/elo). Bug reports and Nexus endorsements help too.
+
 ## License
 
 MIT. See [LICENSE](LICENSE). Not affiliated with Games by Malcs or Jagex.

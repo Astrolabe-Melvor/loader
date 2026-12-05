@@ -100,7 +100,7 @@ static class ShareCode
                 step.ItemName = ev.Event.DisplayName.GetPluralText(1);
                 step.Opens = opens!.Ref;
             }
-            else if (itemLocal.Length > 0 && step.Goal != Goal.Technique)
+            else if (itemLocal.Length > 0 && step.Goal is not (Goal.Technique or Goal.Knowledge or Goal.MinorNodes))
             {
                 string? id = ItemId(itemLocal);
                 if (id == null) { problems.Add($"Unknown item {itemLocal}"); continue; }
@@ -161,6 +161,23 @@ static class ShareCode
                 ActionChoice? act = skill.Actions.FirstOrDefault(x => Catalog.Local(x.Ref.Target) == target && (area.Length == 0 || Catalog.Local(x.Ref.Area) == area));
                 if (act == null) { problems.Add($"Unknown action {a}"); continue; }
                 step.Action = act.Ref;
+            }
+
+            // An agility course stopped at a technique level: the technique is "i".
+            if (step.Goal == Goal.Technique && step.Item.Length == 0)
+            {
+                var tech = Finesse.CourseTechniques(game, step.Action).FirstOrDefault(t => Catalog.Local(t.Technique.Id) == itemLocal);
+                if (tech == null) { problems.Add($"Unknown technique {itemLocal} for {a}"); continue; }
+                step.Item = tech.Technique.Id;
+                step.ItemName = tech.Technique.DisplayName.ToString();
+            }
+            // Astrology knowledge and minor node goals: the constellation the step studies.
+            if (step.Goal is Goal.Knowledge or Goal.MinorNodes)
+            {
+                var con = Queue.Constellation(game, step.Action);
+                if (con == null) { problems.Add($"{a} is not a constellation to study"); continue; }
+                step.Item = step.Action.Target;
+                step.ItemName = con.Constellation.DisplayName.ToString();
             }
 
             string skillLocal = n["s"]?.GetValue<string>() ?? "";

@@ -20,7 +20,8 @@ public sealed class BeltSet
     public List<BeltSlot> Slots { get; set; } = new();
 }
 
-/// <summary>What goes in one toolbelt slot. Refill above 0: when this consumable runs out, get up to that many.</summary>
+/// <summary>What goes in one toolbelt slot (<see cref="Belts.Off"/>: nothing, take it off). Refill above 0: when this
+/// consumable runs out, get up to that many.</summary>
 public sealed class BeltSlot
 {
     public string Slot { get; set; } = "";
@@ -36,6 +37,9 @@ static class Belts
 {
     /// <summary>Step.Belt value: leave the toolbelt as it is, even when the skill has a default set.</summary>
     public const string Leave = "-";
+
+    /// <summary>BeltSlot.Item value: take whatever is in the slot off (back to the bank), so the slot is empty.</summary>
+    public const string Off = "*off";
 
     public sealed record SlotInfo(ToolbeltSlot Slot, IActiveToolbeltSlot? Active, bool Unlocked)
     {
@@ -83,8 +87,8 @@ static class Belts
     public static List<BeltSlot> Capture(Game game, string skillId) =>
         Slots(game, skillId).Where(s => s.Item != null).Select(s => new BeltSlot { Slot = s.Slot.Id, Item = s.Item!.Id }).ToList();
 
-    /// <summary>Puts the set on: each item from the bank into its slot, consumables topped up with all the bank holds.
-    /// Slots the set does not list are left alone. Returns what changed.</summary>
+    /// <summary>Puts the set on: each item from the bank into its slot, consumables topped up with all the bank holds,
+    /// and slots set to take off emptied. Slots the set does not list are left alone. Returns what changed.</summary>
     public static string Apply(Game game, BeltSet set)
     {
         IToolbeltEntity? owner = Entity(game, set.Skill);
@@ -94,6 +98,13 @@ static class Belts
         foreach (BeltSlot bs in set.Slots)
         {
             SlotInfo? si = slots.FirstOrDefault(s => s.Slot.Id == bs.Slot);
+            if (si != null && bs.Item == Off)
+            {
+                if (si.Item is not Item was || !si.Unlocked) continue;
+                owner.ToolbeltEquipping.UnequipSlot(si.Slot);
+                said.Add(owner.Toolbelt.IsItemEquipped(was) ? $"could not take off {was.DisplayName} (bank full?)" : $"took off {was.DisplayName}");
+                continue;
+            }
             Item? item = Catalog.FindItem(game, bs.Item);
             if (si == null || item == null) continue;
             if (!si.Unlocked) { said.Add($"{si.Slot.DisplayName} slot is locked"); continue; }
