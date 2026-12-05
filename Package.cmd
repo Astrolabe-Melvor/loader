@@ -21,6 +21,15 @@ mkdir "%STAGEX%"
 
 rem ---- the loader ----
 for /f %%V in ('powershell -NoProfile -Command "([xml](Get-Content '%~dp0Loader\Loader.csproj')).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1"') do set "LVER=%%V"
+rem A release goes to the tag named for the loader version, so the notes must be for that version, or it would update an old release.
+if /i "%~1"=="release" (
+  set "NVER="
+  for /f "delims=" %%H in ('powershell -NoProfile -Command "(Select-String -Path '%~dp0RELEASE-NOTES.md' -Pattern '^## (\S+)' | Select-Object -First 1).Matches[0].Groups[1].Value"') do set "NVER=%%H"
+  if not "!NVER!"=="%LVER%" (
+    echo RELEASE-NOTES.md is for !NVER! but Loader\Loader.csproj says %LVER%. Set its Version to !NVER! and run this again.
+    pause & exit /b 1
+  )
+)
 set "L=%STAGE%\loader"
 echo Building Astrolabe Loader %LVER%...
 dotnet publish "%~dp0Loader\Loader.csproj" -c Release -o "%L%\data_MelvorModLoader_windows_x86_64" "-p:GameDir=%GAME%" -nologo -v:quiet
