@@ -276,7 +276,7 @@ sealed class BeltEditor
             if (chosen != null && Belts.IsConsumable(chosen))
             {
                 var refill = Kit.Spin(new SpinBox { MinValue = 0, MaxValue = 1_000_000, Value = bs!.Refill, Prefix = "up to", CustomMinimumSize = new Vector2(150, 0) });
-                refill.TooltipText = "0 = do nothing. Otherwise, when this runs out during a step: take more from the bank, or make or gather this many (and what they need), then go back to the step.";
+                refill.TooltipText = "0 = put on all bank stock, with no automatic refill. Otherwise, Put On tops up to this amount, leaving the rest in the bank. When this runs out during a step: take more from the bank, or make or gather this many (and what they need), then go back to the step.";
                 BeltSlot target = bs;
                 refill.ValueChanged += v => { target.Refill = (int)v; Dirty(); };
                 _grid.AddChild(refill);
