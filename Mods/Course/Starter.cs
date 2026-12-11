@@ -293,6 +293,7 @@ static class Starter
     /// <summary>For a step: Most GP, train a technique (Agility), or Fastest XP.</summary>
     public static List<ActionRef> BestFor(Game game, string entityId, string target, Funding funding = Funding.Bank, bool rewardMode = false) =>
         target == GoldTarget ? GoldFor(game, entityId, funding)
+        : target == Mastery.Target ? Mastery.For(game, entityId, funding)
         : target.StartsWith(Finesse.TechPrefix) ? Finesse.BestForTechnique(game, target[Finesse.TechPrefix.Length..])
         : BestFor(game, entityId, funding, rewardMode);
 

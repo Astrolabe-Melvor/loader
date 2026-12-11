@@ -3,7 +3,11 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using GamesByMalcs.Melvor2;
+using GamesByMalcs.Melvor2.Components.Actions;
+using GamesByMalcs.Melvor2.Components.Equipment.Triggers;
 using GamesByMalcs.Melvor2.Components.Inventories;
+using GamesByMalcs.Melvor2.Components.MasteryGuild;
+using GamesByMalcs.Melvor2.Components.Statistics;
 using GamesByMalcs.Melvor2.Data.Items;
 using GamesByMalcs.Melvor2.Entities;
 using GamesByMalcs.Melvor2.Entities.Bank;
@@ -252,10 +256,20 @@ sealed class TooltipSources
             else if (x.PerHour > 0)
             {
                 _lines.PushColor(Kit.Good);
-                _lines.AddText($"  about {Rate(x.PerHour)} an hour");
+                _lines.AddText(x.PerHour >= 0.95 ? $"  about {Rate(x.PerHour)} an hour" : $"  about 1 every {Every(1 / x.PerHour)}");
                 _lines.Pop();
             }
         }
+
+        // Open Mastery Guild tasks this item counts toward ("Fishing guild, 8 points: Find 1 Lost Fishing Ring").
+        if (game != null)
+            foreach (string task in GuildTasks(game, item).Take(MaxTasks))
+            {
+                _lines.Newline();
+                _lines.PushColor(Kit.Gold);
+                _lines.AddText(task);
+                _lines.Pop();
+            }
 
         string key = _key();
         bool plan = Messages.HasListener("course.plan");
@@ -270,6 +284,58 @@ sealed class TooltipSources
         _more.Visible = foot.Count > 0;
         return true;
     }
+
+    const int MaxTasks = 3;
+
+    /// <summary>
+    /// The open Mastery Guild tasks an item counts toward: gain it, gain it worth an amount, or equip it. Open means not
+    /// done and not waiting on the tier before it.
+    /// </summary>
+    static List<string> GuildTasks(Game game, Item item)
+    {
+        var found = new List<string>();
+        try
+        {
+            foreach (GameEntity e in game.Entities.GetAllObjects())
+            {
+                if (e.Components.Values.OfType<MasteryGuildComponent>().FirstOrDefault() is not { } guild) continue;
+                foreach (ActiveMasteryGuildTask t in guild.ActiveTasks.Values)
+                {
+                    if (t.IsComplete) continue;
+                    if (t.Task.LinkedTask is { } before && guild.ActiveTasks.TryGetValue(before, out var b) && !b.IsComplete) continue;
+                    bool hit = t.Task.ConditionGoal is ItemStatisticCondition ic && ic.Item == item
+                               || t.Task.Goal is GainItemGoal gi && gi.Item == item
+                               || t.Task.Goal is GainItemValueGoal gv && gv.Item == item
+                               || t.Task.TriggerGoal is ItemEquippedTrigger eq && eq.Item == item;
+                    if (!hit) continue;
+                    int pts = t.Task.Category.BasePoints;
+                    found.Add($"{e.DisplayName} guild task, {pts} point{(pts == 1 ? "" : "s")}: {TaskText(t)}");
+                }
+            }
+        }
+        catch { }
+        return found;
+    }
+
+    /// <summary>A task's own words as plain text (the game's carry rich-text tags).</summary>
+    static string TaskText(ActiveMasteryGuildTask t)
+    {
+        string text = "";
+        try
+        {
+            if (t.ActiveGoal is { } g) text = g.GetBaseDescription();
+            else if (t.Task.ConditionGoal is { } c) text = c.GetDescription(false, false);
+            else if (t.TriggerGoal is { } tr) text = tr.GetDescription();
+        }
+        catch { }
+        if (text.Length == 0) text = t.Task.CustomDescription?.ToString() ?? t.Task.Id;
+        text = System.Text.RegularExpressions.Regex.Replace(text, @"\[img[^\]]*\].*?\[/img\]", "");
+        text = System.Text.RegularExpressions.Regex.Replace(text, @"\[[^\]]*\]", "");
+        return System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ").Trim();
+    }
+
+    /// <summary>"3 hours", "2.5 days": the wait for one of something rare.</summary>
+    static string Every(double hours) => hours < 1.5 ? "hour" : hours < 48 ? $"{Math.Round(hours):N0} hours" : $"{hours / 24:N1} days";
 
     static string Rate(double perHour) => perHour >= 100 ? $"{perHour:N0}" : perHour >= 10 ? $"{perHour:0}" : $"{perHour:0.#}";
 

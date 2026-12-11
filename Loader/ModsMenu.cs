@@ -116,6 +116,7 @@ static class ModsMenu
     {
         ["Anchor"] = "save backups",
         ["Beacon"] = "alerts when something needs you",
+        ["Chart"] = "combat simulator: fights, setups, best gear",
         ["Course"] = "queue your actions",
         ["Deckhand"] = "ranching, the mill and farming",
         ["Hold"] = "your bank: worth, rules, shop",

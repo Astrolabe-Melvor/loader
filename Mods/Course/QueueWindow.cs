@@ -18,16 +18,17 @@ namespace Astrolabe.Course;
 /// </summary>
 sealed partial class QueueWindow
 {
-    static readonly string[] s_tabNames = { "Add a step", "Plan an item", "Saved and shared", "History", "Options", "Toolbelts", "Slayer" };
+    static readonly string[] s_tabNames = { "Add a step", "Plan an item", "Saved and shared", "History", "Options", "Toolbelts", "Slayer", "Mastery" };
     static readonly Color s_currentRow = new(0.18f, 0.43f, 0.18f, 0.35f);
 
     readonly Queue _queue;
     readonly KitWindow _win;
     readonly OptionButton _queuePick;
     readonly Button _run;
-    readonly Button[] _tabs = new Button[7];
-    readonly Control[] _panels = new Control[7];
+    readonly Button[] _tabs = new Button[8];
+    readonly Control[] _panels = new Control[8];
     SlayerPanel _slayer = null!;
+    MasteryPanel _mastery = null!;
     readonly BeltEditor _beltEditor;
     readonly OptionButton _belt;
     readonly HBoxContainer _beltRow, _goldRow, _fundRow, _rewardRow;
@@ -40,6 +41,9 @@ sealed partial class QueueWindow
     readonly ActionPicker _do;
     readonly OptionButton _goal;
     readonly SpinBox _amount;
+    // "time passes" as hours and minutes; _amount still holds the total in minutes.
+    readonly SpinBox _hours, _minutes;
+    bool _syncingTime;
     readonly SearchPicker _target;
     readonly Button _add, _cancelEdit;
     // The step is locked: what opens it goes in first (null when it isn't locked, or what's earlier opens it).
@@ -60,6 +64,7 @@ sealed partial class QueueWindow
     readonly SearchPicker _planItem;
     readonly Tree _planTable;
     readonly Label _planNote;
+    readonly LinkButton _toolsLink;
     Label _planTotal = null!, _planKey = null!;
     OptionButton _planFrom = null!, _planWhere = null!;
     readonly Button _planAdd;
@@ -123,8 +128,9 @@ sealed partial class QueueWindow
             _tabs[i].ToggleMode = true;
             tabRow.AddChild(_tabs[i]);
         }
-        tabRow.MoveChild(_tabs[5], 3);   // Toolbelts and Slayer sit before History
+        tabRow.MoveChild(_tabs[5], 3);   // Toolbelts, Slayer and Mastery sit before History
         tabRow.MoveChild(_tabs[6], 4);
+        tabRow.MoveChild(_tabs[7], 5);
         _foldTabs = WithTip(Kit.Btn("Fold", () => { _tabPinned = true; ShowTab(-1); }), "Fold this tab away to see more of the list. Click any tab to open it again (clicking the open tab folds it too).");
         tabRow.AddChild(Kit.Spacer());
         tabRow.AddChild(_foldTabs);
@@ -144,7 +150,11 @@ sealed partial class QueueWindow
         _goal.ItemSelected += _ => { RefreshTargets(); Suggest(); };
         _keep = Kit.Label("keep", null, 13, "Dim");
         _amount = Kit.Spin(new SpinBox { MinValue = 1, MaxValue = 10_000_000, Value = 100, CustomMinimumSize = new Vector2(130, 0) });
-        _amount.ValueChanged += _ => UpdateSummary();
+        _amount.ValueChanged += _ => { SyncTimeFromAmount(); UpdateSummary(); };
+        _hours = Kit.Spin(new SpinBox { MinValue = 0, MaxValue = 1666, Suffix = "h", CustomMinimumSize = new Vector2(100, 0), Visible = false });
+        _minutes = Kit.Spin(new SpinBox { MinValue = 0, MaxValue = 59, Suffix = "min", CustomMinimumSize = new Vector2(110, 0), Visible = false });
+        _hours.ValueChanged += _ => SyncAmountFromTime();
+        _minutes.ValueChanged += _ => SyncAmountFromTime();
         _target = new SearchPicker(300) { Placeholder = "Choose an item" };
         _target.Button.SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
         _target.Picked += _ => { Suggest(); };
@@ -152,7 +162,7 @@ sealed partial class QueueWindow
         _add.CustomMinimumSize = new Vector2(150, 0);
         _cancelEdit = Kit.Btn("Cancel", StopEditing);
         _cancelEdit.Visible = false;
-        _goalRow = Kit.Row(_untilLabel, _goal, _keep, _amount, _target.Button);
+        _goalRow = Kit.Row(_untilLabel, _goal, _keep, _amount, _hours, _minutes, _target.Button);
         addBox.AddChild(_goalRow);
         _gear = new OptionButton { CustomMinimumSize = new Vector2(230, 0), TooltipText = "Which combat loadout to wear for this step. Set up loadouts in the game's equipment screen." };
         _gear.ItemSelected += _ => RefreshCombat();
@@ -221,6 +231,25 @@ sealed partial class QueueWindow
         _planFrom.ItemSelected += _ => MakePlan();
         Control planFrom = Kit.Row(Field("Ingredients"), _planFrom);
         planBox.AddChild(planFrom);
+        // Ways the plan doesn't use: Apple Pie by Cooking, not by thieving it from a chef.
+        var avoidRow = Kit.Row(Field("Avoid"));
+        foreach (var (key, label) in Planner.AvoidKinds)
+        {
+            string k = key;
+            avoidRow.AddChild(Kit.Check(label, _queue.State.PlanAvoid.Contains(k), on =>
+            {
+                _queue.SetOption(qs => { if (on) qs.PlanAvoid.Add(k); else qs.PlanAvoid.Remove(k); });
+                MakePlan();
+            }, k switch
+            {
+                "Thieving" => "Never thieve for an ingredient: make or gather it another way",
+                "Combat" => "Never fight for a monster drop",
+                "Shops" => "Never buy from the shop (no \"Most GP for the shop\" step either)",
+                _ => "Never get an ingredient by opening chests, packs or clumps",
+            }));
+        }
+        avoidRow.AddChild(Kit.Label("also used by \"Make what it needs first\"", null, 12, "Dim"));
+        planBox.AddChild(avoidRow);
         _planTable = MakeTable(new[] { "Step", "Until the bank holds", "In the bank", "Takes about" }, new[] { 340, 210, 100, 130 }, 2, 150,
             expandCols: new[] { 0, 1 }, ratios: new[] { 3, 2, 0, 0 });
         planBox.AddChild(_planTable);
@@ -235,7 +264,10 @@ sealed partial class QueueWindow
         _planWhere.AddItem("at the end of the list");
         _planWhere.AddItem("after the selected step");
         _planWhere.AddItem("at the top of the list");
-        Control planAddRow = Kit.Row(_planNote, Kit.Spacer(), _planWhere, _planAdd);
+        // Astrolabe Tools is the separate desktop app that reads the save for your own rates: say so with a link.
+        _toolsLink = new LinkButton { Text = "Get Astrolabe Tools", Uri = ToolsPage, Visible = false, TooltipText = "The free desktop app (not a mod): it reads your save so the planner uses your own rates instead of the base game's." };
+        _toolsLink.AddThemeColorOverride("font_color", Kit.Gold);
+        Control planAddRow = Kit.Row(_planNote, _toolsLink, Kit.Spacer(), _planWhere, _planAdd);
         planBox.AddChild(planAddRow);
         _planNote.CustomMinimumSize = new Vector2(420, 0);
 
@@ -245,6 +277,7 @@ sealed partial class QueueWindow
         // ---- history ----
         _beltEditor = new BeltEditor(_queue, Panel(5));
         _slayer = new SlayerPanel(_queue, Panel(6));
+        _mastery = new MasteryPanel(_queue, Panel(7));
 
         var historyBox = Panel(3);
         _history = new Tree
@@ -551,6 +584,7 @@ sealed partial class QueueWindow
         if (which == 4) RefreshOptions();
         if (which == 5) _beltEditor.Refresh();
         if (which == 6) _slayer.Refresh();
+        if (which == 7) _mastery.Refresh();
         if (which == 0) RefreshTargets();   // picks up gear and option changes made on other tabs
     }
 
@@ -617,6 +651,12 @@ sealed partial class QueueWindow
             list.Add((Goal.Minutes, "time passes"));
             return list;
         }
+        if (_do.IsMastery)
+        {
+            list.Add((Goal.MasteryRank, "the guild reaches rank"));
+            list.Add((Goal.Minutes, "time passes"));
+            return list;
+        }
         if (_do.IsBest)
         {
             if (_do.IsGold) list.Add((Goal.Gold, "I have this much GP"));
@@ -632,6 +672,8 @@ sealed partial class QueueWindow
         list.Add((Goal.Level, "a skill reaches"));
         // An agility course: the technique its paths train (Evade trains Evading).
         if (Finesse.CourseTechniques(game, a).Count > 0) list.Add((Goal.Technique, "a technique reaches"));
+        // Hunting an animal: its own journal level.
+        if (Hunting.Animal(game, a) != null) list.Add((Goal.JournalLevel, "its journal reaches"));
         // Studying a constellation: its knowledge, or enough of it for the next minor node.
         if (Queue.Constellation(game, a) != null)
         {
@@ -676,14 +718,16 @@ sealed partial class QueueWindow
         _goal.Visible = !sell && _goal.ItemCount > 0;
         _untilLabel.Text = _do.IsOpen ? "Open" : sell ? "Sell" : "Until";
         _keep.Visible = sell;
-        _amount.Visible = sell || g is not (Goal.UntilStops or Goal.Observed);
+        bool timed = !sell && g == Goal.Minutes;
+        _amount.Visible = !timed && (sell || g is not (Goal.UntilStops or Goal.Observed or Goal.MasteryRank));
+        _hours.Visible = _minutes.Visible = timed;
         bool courseTech = !sell && g == Goal.Technique && !_do.IsTech;
-        _target.Visible = sell || g is Goal.BankCount or Goal.MoreItems or Goal.Level || courseTech;
-        _amount.Prefix = g is Goal.Level or Goal.Technique && !sell ? "level" : "";
+        _target.Visible = sell || g is Goal.BankCount or Goal.MoreItems or Goal.Level or Goal.MasteryRank || courseTech;
+        _amount.Prefix = g is Goal.Level or Goal.Technique or Goal.JournalLevel && !sell ? "level" : "";
         _amount.Suffix = sell ? "" : g switch { Goal.Minutes => "min", Goal.Times => _do.IsSlayer ? "tasks" : "times", Goal.Gold => "GP", Goal.Knowledge => "knowledge", _ => "" };
         // "sell [item] keep [n]", "a skill reaches [skill] [level n]", "a technique reaches [technique] [level n]", "the bank holds [n] [item]"
-        bool targetFirst = sell || g == Goal.Level || courseTech;
-        _goalRow.MoveChild(_target.Button, targetFirst ? 2 : 4);
+        bool targetFirst = sell || g is Goal.Level or Goal.MasteryRank || courseTech;
+        _goalRow.MoveChild(_target.Button, targetFirst ? 2 : 6);
 
         if (game != null && sell)
         {
@@ -699,6 +743,15 @@ sealed partial class QueueWindow
             _target.Placeholder = "Choose a skill";
             _target.SetItems(skills, skills.Any(x => x.Id == cur) ? cur : skills.FirstOrDefault()?.Id);
             _target.Disabled = skills.Count <= 1;
+        }
+        else if (game != null && a != null && g == Goal.MasteryRank && Mastery.Guild(game, a.Entity) is { } guild)
+        {
+            // The ranks still to reach, with the points each needs.
+            string? cur = select ?? _target.SelectedId;
+            var ranks = Mastery.Ranks(guild).Where(r => guild.GetPointsForRank(r) > guild.CurrentPoints)
+                .Select(r => new PickItem(r.Id, r.DisplayName.ToString(), null, Note: $"{guild.GetPointsForRank(r):N0} points")).ToList();
+            _target.Placeholder = ranks.Count == 0 ? "Every rank reached" : "Choose a rank";
+            _target.SetItems(ranks, ranks.Any(x => x.Id == cur) ? cur : ranks.FirstOrDefault()?.Id);
         }
         else if (game != null && a != null && courseTech)
         {
@@ -730,7 +783,7 @@ sealed partial class QueueWindow
         _fundRow.Visible = !sell && _do.IsBest && !_do.IsTech;
         _rewardRow.Visible = false;
         // Sacrificial Anvil, Astral Offerings: a choice for steps that don't count items; Most GP uses the anvil anyway.
-        if (!sell && game != null && a != null && !_do.IsGold && !_do.IsTech && g is not (Goal.BankCount or Goal.MoreItems))
+        if (!sell && game != null && a != null && !_do.IsGold && !_do.IsTech && !_do.IsMastery && g is not (Goal.BankCount or Goal.MoreItems))
         {
             var mode = _do.IsBest ? RewardModes.OfSkill(game, a.Entity) : RewardModes.Unlocked(game, a);
             if (mode != null && mode.UnlockRequirements.AreMet)
@@ -781,6 +834,10 @@ sealed partial class QueueWindow
             case Goal.Times: SetAmount(1, 10_000_000, 100); break;
             case Goal.Minutes: SetAmount(1, 100_000, 60); break;
             case Goal.Gold: SetAmount(1, 2_000_000_000, (int)Math.Min(2_000_000_000, ShopSource.Gp(game) + 100_000)); break;
+            case Goal.JournalLevel when _do.Selected is ActionRef ja && Hunting.Animal(game, ja) is { } jan:
+                int jl = jan.JournalEntry.Experience.Level, jc = jan.JournalEntry.Experience.LevelCap;
+                SetAmount(Math.Min(jl + 1, jc), jc, Math.Min(jl + 1, jc));
+                break;
             case Goal.Technique when (_do.SelectedTech ?? (id != null ? Finesse.Technique(game, id) : null)) is { } tech:
                 int tl = tech.Experience.Level, tc = tech.Experience.LevelCap;
                 SetAmount(Math.Min(tl + 1, tc), tc, Math.Min(tl + 1, tc));
@@ -796,6 +853,26 @@ sealed partial class QueueWindow
                 break;
             default: UpdateSummary(); break;
         }
+    }
+
+    void SyncTimeFromAmount()
+    {
+        if (_syncingTime) return;
+        _syncingTime = true;
+        int total = (int)_amount.Value;
+        _hours.Value = total / 60;
+        _minutes.Value = total % 60;
+        _syncingTime = false;
+    }
+
+    void SyncAmountFromTime()
+    {
+        if (_syncingTime) return;
+        _syncingTime = true;
+        _amount.Value = (int)_hours.Value * 60 + (int)_minutes.Value;
+        _syncingTime = false;
+        SyncTimeFromAmount();   // 0 h 0 min goes back up to the 1 minute minimum
+        UpdateSummary();
     }
 
     void SetAmount(double min, double max, double value)
@@ -883,16 +960,16 @@ sealed partial class QueueWindow
                 if (RewardModes.AnvilUnlocked(game, s.Action.Entity)) text += "; smithing uses the Sacrificial Anvil (GP straight away, a little more than selling)";
                 if (PlanData.Get(_queue.Folder, _queue.Log) == null) warn.Add("The planner's data is not loaded yet, so it cannot rank actions by GP.");
             }
-            else if (s.IsBest && !s.IsTech && s.Funding == Funding.Bank)
+            else if (s.IsBest && !s.IsTech && !s.IsMastery && s.Funding == Funding.Bank)
                 text += ". Only what the bank has the ingredients for";
-            else if (s.IsBest && !s.IsTech && s.Funding != Funding.Bank)
+            else if (s.IsBest && !s.IsTech && !s.IsMastery && s.Funding != Funding.Bank)
             {
                 text += s.Funding == Funding.None ? ". Only actions that use nothing from the bank"
                     : ". Ranks by XP per hour counting the time to gather the ingredients, gathers them first and never touches your bank stock of them"
                       + (_queue.State.SelfBuys ? "; buys what no skill makes from the shop" : "");
                 if (PlanData.Get(_queue.Folder, _queue.Log) == null) warn.Add("The planner's data is not loaded yet, so it cannot rank actions.");
             }
-            if (s.IsBest && !s.IsTech) text += TopPicks(game, s);
+            if (s.IsBest && !s.IsTech && !s.IsMastery) text += TopPicks(game, s);
             if (s.UseRewardMode) text += _do.IsBest ? ". Uses the skill's other mode where it applies (put back after)" : ". " + _reward.Text.Split(':')[0] + " (put back after)";
             else if (!s.IsGold && _do.Selected is ActionRef ra && RewardModes.For(game, ra, out var rr) is { } rm && rr?.CurrentRewardMode != null)
                 text += s.Goal is Goal.BankCount or Goal.MoreItems
@@ -928,6 +1005,17 @@ sealed partial class QueueWindow
             if (s.Goal == Goal.BankCount && Queue.BankCount(game, s.Item) >= s.Amount)
                 warn.Add($"The bank already holds {Queue.BankCount(game, s.Item):N0} {s.ItemName}, so this step would be skipped.");
             if (s.Goal == Goal.BankCount) text += $" (have {Queue.BankCount(game, s.Item):N0})";
+            if (PlanData.Loaded is { } sd && Queue.Shortfall(game, sd, s) is { Count: > 0 } sf)
+                warn.Add($"Not enough {string.Join(" or ", sf.Select(x => x.Name))} in the bank for all of it (it needs {string.Join(", ", sf.Select(x => $"{x.Need:N0} {x.Name}, you have {x.Have:N0}"))}), so the step stops when it runs out. Once it's added, right-click it and pick Make what it needs first.");
+            if (s.Goal == Goal.JournalLevel && Hunting.Animal(game, s.Action) is { } shunt)
+            {
+                var jx = shunt.JournalEntry.Experience;
+                text += $" (journal level {jx.Level} now)";
+                double jrate = Hunting.JournalXpPerHour(game, shunt);
+                if (jx.Level >= s.Amount) warn.Add($"Its journal is already level {jx.Level}, so this step would be skipped.");
+                else if (jrate > 0)
+                    text += $". About {Duration(Math.Max(0, jx.Table.GetXpForLevel(Math.Min(s.Amount, jx.LevelCap)) - jx.Xp) / jrate)} at {jrate:N0} journal XP an hour";
+            }
             if (s.Goal == Goal.Technique && Finesse.Technique(game, s.Item) is { } stech && stech.Experience.Level >= s.Amount)
                 warn.Add($"{s.ItemName} is already level {stech.Experience.Level}, so this step would be skipped.");
             if (s.Goal is Goal.Knowledge or Goal.MinorNodes && Queue.Constellation(game, s.Action) is { } scon)
@@ -937,6 +1025,51 @@ sealed partial class QueueWindow
                 if (knowNeed < 0) warn.Add($"{s.ItemName} has {scon.Constellation.MinorNodeUnlockKnowledge.Count} minor nodes, so this step would be skipped.");
                 else if (scon.Knowledge >= knowNeed) warn.Add($"{s.ItemName} has that much knowledge already, so this step would be skipped.");
                 if (s.Goal == Goal.MinorNodes) text += ". You unlock the node yourself on the Astrology page; the step stops once you can";
+            }
+            if (s.IsMastery && Mastery.Guild(game, s.Action.Entity) is { } mg)
+            {
+                // Points now and the time to the rank, the first few tasks it will do, and the ones that need the player.
+                string mEnt = s.Action.Entity;
+                text += $" ({mg.CurrentPoints:N0} points now";
+                if (s.Goal == Goal.MasteryRank)
+                {
+                    if (Mastery.HoursTo(game, mEnt, s.Item) is double mHours) { if (mHours > 0) text += $", about {Duration(mHours)} of tasks to go"; }
+                    else if (Mastery.ShortOf(game, mEnt, s.Item) is double mShort && mShort > 0)
+                        text += $"; the tasks Course can time fall {mShort:N0} point{(mShort == 1 ? "" : "s")} short of it, the rest are yours or untimed";
+                }
+                text += ")";
+                text += s.Funding switch
+                {
+                    Funding.None => ". Only tasks whose action uses nothing from the bank",
+                    Funding.Self => ". Gathers the ingredients itself and never touches your bank stock of them",
+                    _ => ". Only tasks whose action the bank has the ingredients for",
+                };
+                var mPlan = Mastery.Plan(game, mEnt, s.Funding);
+                if (mPlan.Count > 0)
+                    text += ". Quickest points first: " + string.Join(", ", mPlan.Take(3).Select((mp, mi) =>
+                        $"{mi + 1}. {Mastery.Describe(mp.Task)} ({mp.Points} pt{(mp.Points == 1 ? "" : "s")}" + (double.IsNaN(mp.Hours) ? "" : ", " + Duration(mp.Hours)) + ")"));
+                else warn.Add("No open task Course can work on with these settings.");
+                if (_queue.State.MasteryTune && Catalog.Skills(game).FirstOrDefault(msk => msk.Id == mEnt)?.Actions.Any(mac => Mastery.FishSpot(game, mac.Ref) != null) == true)
+                    text += ". Picks the priority fish and bait that help each task (put back after)";
+                if (_queue.State.HuntTune && Catalog.Skills(game).FirstOrDefault(msk => msk.Id == mEnt)?.Actions.Any(mac => Hunting.Animal(game, mac.Ref) != null) == true)
+                    text += ". Goes trapless or puts on the best trap, and bait for tasks that count only baited catches (put back after)";
+                var mYours = Mastery.Yours(game, mEnt);
+                if (mYours.Count > 0)
+                    text += $". Yours to do ({mYours.Count}): " + string.Join(", ", mYours.Take(4).Select(Mastery.YoursText))
+                            + (mYours.Count > 4 ? $" and {mYours.Count - 4} more" : "");
+            }
+            // Hunting one animal: how it will trap it, the chance, and about how many an hour.
+            if (!s.IsBest && _do.Selected is ActionRef hRef && Hunting.Animal(game, hRef) is { } hAnimal)
+            {
+                if (Hunting.Best(game, hAnimal) is not { } hSet) warn.Add($"No trap for {hAnimal.Animal.DisplayName} in the bank, and trapless isn't unlocked for it: make some in Crafting first.");
+                else
+                {
+                    double hPer = 1 / Math.Max(1e-9, Hunting.Pace(hAnimal, hSet.Chance).Hours);
+                    string how = hSet.Trapless ? "trapless" : $"with {hSet.Trap!.DisplayName}";
+                    text += _queue.State.HuntTune
+                        ? $". Hunts {how} ({hSet.Chance:P0} to trap, about {hPer:N0} an hour; put back after)"
+                        : $". About {1 / Math.Max(1e-9, Hunting.Pace(hAnimal, hAnimal.Stats.TrappingSuccessChance.Value).Hours):N0} an hour with the trap it has on";
+                }
             }
             if (_beltRow.Visible && _queue.SetOf(s) is BeltSet bset)
             {
@@ -997,7 +1130,7 @@ sealed partial class QueueWindow
             Funding = _fundRow.Visible ? (Funding)Math.Max(0, _funding.Selected) : Funding.Bank,
             UseRewardMode = _rewardRow.Visible && _reward.ButtonPressed,
         };
-        if (s.Goal is Goal.Level or Goal.BankCount or Goal.MoreItems)
+        if (s.Goal is Goal.Level or Goal.BankCount or Goal.MoreItems or Goal.MasteryRank)
         {
             PickItem? t = _target.Selected;
             if (t == null) return null;
@@ -1164,11 +1297,12 @@ sealed partial class QueueWindow
             empty.SetCustomColor(0, Kit.Dim);
             for (int c = 0; c < 4; c++) empty.SetSelectable(c, false);
             if (data != null) _planNote.Text = "";
+            _toolsLink.Visible = false;
             _planKey.Visible = false;
             return;
         }
 
-        _planner = new Planner(data, game, selfFunded: _planFrom.Selected == 1);
+        _planner = new Planner(data, game, selfFunded: _planFrom.Selected == 1, avoid: _queue.State.PlanAvoid);
         bool more = _planMode.Selected == 0;
         int amount = (int)_planAmount.Value;
         _plan = _planner.Plan(_planItem.SelectedId, amount, more);
@@ -1225,7 +1359,7 @@ sealed partial class QueueWindow
             if (from != null) passive = true;
             string what = from != null ? $"From {from} (passive): {l.ItemName}"
                 : l.Drop && l.Action != null ? $"{++n}. {l.Action.Label} (drops it)"
-                : l.Rate == null ? $"Bring {l.ItemName} yourself" : $"{++n}. {l.Rate.Skill}: {l.Rate.Name}";
+                : l.Rate == null ? $"Bring {l.ItemName} yourself" + (l.Problem.Contains("avoid") ? $" ({l.Problem})" : "") : $"{++n}. {l.Rate.Skill}: {l.Rate.Name}";
             row.SetText(0, l.Rate != null && l.Unlock is { Count: > 0 } ? $"{what}  (after opening it)"
                 : l.Rate != null && l.LevelNeeded > 0 ? $"{what}  (after training to {l.LevelNeeded})" : what);
             if (l.Problem.Length > 0) row.SetTooltipText(0, l.Problem);
@@ -1233,7 +1367,7 @@ sealed partial class QueueWindow
             else if (l.Rate == null) row.SetIcon(0, Kit.Icon(Catalog.ItemIcon(game, l.Item)));
             row.SetText(1, $"{l.Target:N0} {l.ItemName}");
             row.SetText(2, l.Have.ToString("N0"));
-            row.SetText(3, from != null ? (l.Have >= l.Target ? "ready" : "while you play") : l.Drop ? "depends on luck" : Duration(l.Hours));
+            row.SetText(3, from != null ? (l.Have >= l.Target ? "ready" : "while you play") : l.Drop ? "depends on luck" : l.Rate == null ? "" : Duration(l.Hours));
             if (from != null) for (int c = 0; c < 4; c++) row.SetCustomColor(c, Kit.Link);
             else if (l.Drop) { if (l.Problem.Length > 0) for (int c = 0; c < 4; c++) row.SetCustomColor(c, Kit.Gold); }
             else if (l.Rate == null || (l.Action == null && l.LevelNeeded == 0)) for (int c = 0; c < 4; c++) row.SetCustomColor(c, Kit.Gold);
@@ -1252,12 +1386,16 @@ sealed partial class QueueWindow
         if (_planFrom.Selected == 1) key.Add("Gathers everything; your bank stock stays as it is.");
         _planKey.Text = string.Join("  ", key);
         _planKey.Visible = key.Count > 0;
-        _planNote.Text = $"Using {PlanData.Source}." + (PlanData.Source.StartsWith("your") ? "" : " Run Astrolabe Tools to plan with your own rates.");
+        bool baseRates = !PlanData.Source.StartsWith("your");
+        _planNote.Text = $"Using {PlanData.Source}." + (baseRates ? " For your own rates, run the Astrolabe Tools desktop app:" : "");
+        _toolsLink.Visible = baseRates;
         _planAdd.Disabled = steps.Count == 0;
         if (steps.Count > 0) _planAdd.Text = $"Add {steps.Count} step{(steps.Count == 1 ? "" : "s")} to the queue";
     }
 
-    static string Duration(double h) =>
+    const string ToolsPage = "https://github.com/Astrolabe-Melvor/tools/releases/latest";
+
+    internal static string Duration(double h) =>
         double.IsInfinity(h) || double.IsNaN(h) ? "?" : h < 1.0 / 60 ? "< 1 min" : h < 1 ? $"{Math.Round(h * 60)} min" : h < 48 ? $"{(int)Math.Round(h * 60) / 60} h {(int)Math.Round(h * 60) % 60} min" : $"{h / 24:0.#} days";
 
     void AddPlan()
@@ -1270,6 +1408,7 @@ sealed partial class QueueWindow
         _queue.Insert(to, Queue.AsGroup(steps, (_planMode.Selected == 0 ? $"Get {(int)_planAmount.Value:N0} more " : $"Have {(int)_planAmount.Value:N0} ") + item));
         _selected = to + steps.Count - 1;
         _planNote.Text = $"Added {steps.Count} step{(steps.Count == 1 ? "" : "s")} to the queue.";
+        _toolsLink.Visible = false;
         _planNote.AddThemeColorOverride("font_color", Kit.Good);
     }
 
@@ -1463,12 +1602,32 @@ sealed partial class QueueWindow
 
         // Queue
         VBoxContainer q = _optPages[0];
-        Setting(q, "Start over when the queue ends", "", s => s.Loop, (s, v) => s.Loop = v);
-        Setting(q, "Take finished steps off the list", "Kept while the queue loops. Skipped steps stay so you can see them.", s => s.RemoveFinished, (s, v) => s.RemoveFinished = v);
+        Setting(q, "Start over when this queue ends", "Saved with the queue, so each saved queue has its own.", s => s.Loop, (s, v) => s.Loop = v);
+        // Taking finished steps off: this queue's own choice (saved with it), or the default for every queue.
+        _removeHere = new OptionButton { CustomMinimumSize = new Vector2(260, 0) };
+        _removeHere.AddItem("the default");
+        _removeHere.AddItem("yes");
+        _removeHere.AddItem("no");
+        _removeHere.ItemSelected += i => _queue.SetOption(st => st.RemoveHere = i == 1 ? true : i == 2 ? false : null);
+        q.AddChild(Kit.Row(Kit.Label("This queue takes finished steps off the list:", null, 14), _removeHere));
+        Setting(q, "Default: take finished steps off the list", "For queues that don't choose (above). Kept while a queue loops. Skipped steps stay so you can see them.", s => s.RemoveFinished, (s, v) => s.RemoveFinished = v);
+        // Then another saved queue (a maintenance queue after a to-do queue, say), before the idle action.
+        _thenPick = new OptionButton { CustomMinimumSize = new Vector2(260, 0) };
+        _thenPick.ItemSelected += i => _queue.SetOption(st => st.Then = i <= 0 ? "" : _thenPick.GetItemText((int)i));
+        var thenBox = new VBoxContainer();
+        thenBox.AddThemeConstantOverride("separation", 0);
+        thenBox.AddChild(Kit.Row(Kit.Label("When this queue ends, load and start:", null, 14), _thenPick));
+        thenBox.AddChild(Indent(Hint("A saved queue. Saved with this queue; the idle action waits until the last queue in the chain ends. Start over (above) wins over this."), 0));
+        q.AddChild(thenBox);
         Setting(q, "Pause when the bank is full", "", s => s.BankGuard, (s, v) => s.BankGuard = v);
+        Setting(q, "Show the skill a step starts", "When the queue starts a step's action, the game switches to that skill's page, as if you clicked the current-action button in the sidebar. Off: you stay on whatever page you're looking at.", s => s.FollowView, (s, v) => s.FollowView = v);
         Setting(q, "Fastest XP may buy ingredients no skill makes", "When it gathers its own ingredients: buys them from the shop (Sushi Base), earning the GP first. Most GP never does.", s => s.SelfBuys, (s, v) => s.SelfBuys = v);
         Setting(q, "Turn on rare events for the skill being trained", "An Aurora and the like wait for Activate Now in the skill's Rare Events panel; this turns one on when a step trains that skill. Its time only runs down while you train that skill.", s => s.RareEvents, (s, v) => s.RareEvents = v);
         Setting(q, "Sound and taskbar flash", "When the queue finishes, skips a step or pauses.", s => s.Alerts, (s, v) => s.Alerts = v);
+        Setting(q, "Mastery steps pick the priority fish and bait", "Fishing for a guild task: the most common fish as priority (more catches) or the fish the task asks for, and the bait from the bank that helps most. Put back when the step ends.", s => s.MasteryTune, (s, v) => s.MasteryTune = v);
+        Setting(q, "Hunting steps pick the best trap", "Going trapless where it's unlocked and gives the better trapping chance (it uses no traps), else the best trap for the animal in the bank; bait goes on for a guild task that counts only baited catches. Put back when the step ends.", s => s.HuntTune, (s, v) => s.HuntTune = v);
+        Setting(q, "Do Mastery Guild equip tasks", "While the queue runs: an open \"equip this item\" task whose item is in the bank gets done by putting it on for a moment, then your own gear goes straight back.", s => s.MasteryEquip, (s, v) => s.MasteryEquip = v);
+        Setting(q, "Keep an equipped item on when Chart finds it's an upgrade", "Needs Chart. After an equip task, Chart simulates the fight you're in with the item and without; when the item is better by more than luck, it goes back on. Only while you're fighting.", s => s.KeepUpgrades, (s, v) => s.KeepUpgrades = v);
 
         // Gear and combat: the gear switch, with what depends on it under it.
         VBoxContainer g = _optPages[1];
@@ -1640,9 +1799,21 @@ sealed partial class QueueWindow
         return m;
     }
 
+    OptionButton _removeHere = null!, _thenPick = null!;
+
     void RefreshOptions()
     {
         foreach (var (box, get) in _options) box.SetPressedNoSignal(get(_queue.State));
+        QueueState qs = _queue.State;
+        _removeHere.Select(qs.RemoveHere == true ? 1 : qs.RemoveHere == false ? 2 : 0);
+        _removeHere.SetItemText(0, $"the default ({(qs.RemoveFinished ? "yes" : "no")})");
+        _thenPick.Clear();
+        _thenPick.AddItem("no queue (the idle action)");
+        foreach (string n in _queue.SavedNames().Where(x => x != qs.Name)) _thenPick.AddItem(n);
+        if (qs.Then.Length > 0 && !_queue.SavedNames().Contains(qs.Then)) _thenPick.AddItem(qs.Then);
+        int at = 0;
+        for (int i = 1; i < _thenPick.ItemCount; i++) if (_thenPick.GetItemText(i) == qs.Then) at = i;
+        _thenPick.Select(at);
         ShowOptPage(_optPage);
         RefreshGearGrid();
         if (_optPage != 2) RefreshFood();
@@ -2131,6 +2302,7 @@ sealed partial class QueueWindow
                     case 5: RemoveRows(); break;
                     case 6: WithStep(MoveAfterOpeners); break;
                     case 7: WithStep(AddOpeners); break;
+                    case 15: WithStep(MakeNeedsFirst); break;
                     case 8: _queue.Ungroup(Rows()); _selectedGroup = ""; break;
                     case 9: if (_queue.State.Steps[_selected].Group is { Length: > 0 } fg) ToggleFold(fg); break;
                     case 10:
@@ -2196,6 +2368,11 @@ sealed partial class QueueWindow
             _rowMenu.AddItem(_folded.Contains(grp) ? "Show the group's steps" : "Fold the group", 9);
             if (n == 1 && _selectedGroup.Length == 0) _rowMenu.AddItem("Take this step out of the group", 11);
             _rowMenu.AddItem("Ungroup (the steps move on their own again)", 8);
+        }
+        if (n == 1 && KitGame.Current is Game mg && PlanData.Loaded is { } md && Queue.Shortfall(mg, md, _queue.State.Steps[_selected]) is { Count: > 0 } shortfall)
+        {
+            _rowMenu.AddSeparator();
+            _rowMenu.AddItem("Make what it needs first (" + string.Join(", ", shortfall.Select(x => $"{x.Need - x.Have:N0} {x.Name}")) + ")", 15);
         }
         if (n == 1 && _outOfOrder.TryGetValue(_queue.State.Steps[_selected], out var lk))
         {
@@ -2350,6 +2527,16 @@ sealed partial class QueueWindow
     }
 
     /// <summary>Puts the steps that open a locked step right before it.</summary>
+    void MakeNeedsFirst(int i)
+    {
+        if (KitGame.Current is not Game game) return;
+        Step step = _queue.State.Steps[i];
+        int added = _queue.MakeNeedsFirst(game, step);
+        if (added == 0) return;
+        _selected = _queue.State.Steps.IndexOf(step);
+        Rebuild();
+    }
+
     void AddOpeners(int i)
     {
         Game? game = KitGame.Current;
@@ -2661,7 +2848,8 @@ sealed class ActionPicker
     public bool IsOpen => SkillId == OpenId;
     /// <summary>Sell or Open from bank: an item in the bank, no action.</summary>
     public bool IsBank => IsSell || IsOpen;
-    public bool IsBest => IsAny || IsTech || ActionPick.SelectedId == Starter.BestTarget || ActionPick.SelectedId == Starter.GoldTarget;
+    public bool IsBest => IsAny || IsTech || IsMastery || ActionPick.SelectedId == Starter.BestTarget || ActionPick.SelectedId == Starter.GoldTarget;
+    public bool IsMastery => ActionPick.SelectedId == Mastery.Target;
     public bool IsTech => ActionPick.SelectedId?.StartsWith(Finesse.TechPrefix) == true;
     public ActiveAgilityTechnique? SelectedTech =>
         IsTech && KitGame.Current is { } g ? Finesse.Technique(g, ActionPick.SelectedId![Finesse.TechPrefix.Length..]) : null;
@@ -2681,6 +2869,7 @@ sealed class ActionPicker
             if (s == null) return null;
             if (IsGold) return new ActionRef { Entity = s.Id, Target = Starter.GoldTarget, Label = $"Most GP: {s.Name}" };
             if (SelectedTech is { } tech) return Finesse.TechRef(s.Id, tech);
+            if (IsMastery) return new ActionRef { Entity = s.Id, Target = Mastery.Target, Label = $"{s.Name}: Mastery Guild tasks" };
             if (IsBest) return new ActionRef { Entity = s.Id, Target = Starter.BestTarget, Label = $"Train {s.Name}" };
             if (IsSlayer) return new ActionRef { Entity = s.Id, Target = Slayer.Target, Label = "Slayer tasks" };
             return SelectedChoice?.Ref;
@@ -2718,6 +2907,8 @@ sealed class ActionPicker
         if (_allowBest) picks.Add(new PickItem(Starter.BestTarget, "Fastest XP (switches as you level)", s.Icon, Note: "train"));
         if (_allowBest && !Gear.IsCombat(KitGame.Current!, s.Id)) picks.Add(new PickItem(Starter.GoldTarget, "Most GP (switches as you level)", s.Icon, Note: "gold"));
         if (_allowBest && Gear.IsCombat(KitGame.Current!, s.Id)) picks.Add(new PickItem(Slayer.Target, "Slayer tasks (follows your tasks)", s.Icon, Note: "slayer"));
+        if (_allowBest && Mastery.Guild(KitGame.Current!, s.Id) is { } guild)
+            picks.Add(new PickItem(Mastery.Target, "Mastery Guild tasks (quickest points first)", s.Icon, Note: guild.CurrentRank.DisplayName.ToString()));
         if (_allowBest && Finesse.Agility(KitGame.Current!)?.Entity.Id == s.Id)
             foreach (var t in Finesse.Techniques(KitGame.Current!))
                 picks.Add(new PickItem(Finesse.TechPrefix + t.Technique.Id, $"Train {t.Technique.DisplayName} technique (level {t.Experience.Level}/{t.Experience.LevelCap})", s.Icon, Note: "technique"));
@@ -2752,7 +2943,7 @@ sealed class ActionPicker
         if (si < 0) return;
         SkillBox.Select(si);
         FillActions();
-        ActionPick.Select(r.Target is Starter.BestTarget or Starter.GoldTarget or Slayer.Target || r.Target.StartsWith(Finesse.TechPrefix) ? r.Target : Key(r));
+        ActionPick.Select(r.Target is Starter.BestTarget or Starter.GoldTarget or Slayer.Target or Mastery.Target || r.Target.StartsWith(Finesse.TechPrefix) ? r.Target : Key(r));
     }
 
     public void UseCurrent()

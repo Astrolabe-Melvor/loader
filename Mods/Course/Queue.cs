@@ -29,6 +29,8 @@ public enum Goal
     Observed,     // Astrology: until an observation (Item, an event) has been seen N times; it opens Opens
     Knowledge,    // Astrology: until the constellation studied (Item) has N knowledge
     MinorNodes,   // Astrology: until the constellation studied (Item) has enough knowledge to unlock minor node N
+    MasteryRank,  // Mastery Guild tasks: until the skill's guild reaches the rank (Item)
+    JournalLevel, // Hunting: until the hunted animal's journal entry reaches level N
 }
 
 /// <summary>Most GP and Fastest XP: what the picked actions may use from the bank.</summary>
@@ -105,6 +107,8 @@ public sealed class Step
 
     [JsonIgnore] public ActionRef? Resolved { get; set; }      // "train a skill": the action picked right now
     [JsonIgnore] public double BestCheckAt { get; set; }
+    /// <summary>A Mastery step: the guild task it is working on (to note when it finishes).</summary>
+    [JsonIgnore] internal Mastery.Pick? MasteryTask { get; set; }
     [JsonIgnore] public Dictionary<string, double> FailedUntil { get; } = new();
 
     [JsonIgnore] public bool IsSell => Action.Entity == Starter.SellEntity;
@@ -113,7 +117,9 @@ public sealed class Step
     [JsonIgnore] public bool IsShop => Action.Entity == ShopSource.Entity;
     /// <summary>Fight slayer tasks, master after master (Action.Entity is the combat skill).</summary>
     [JsonIgnore] public bool IsSlayer => Action.Target == Slayer.Target;
-    [JsonIgnore] public bool IsBest => Action.Target == Starter.BestTarget || Action.Target == Starter.GoldTarget || IsTech;
+    [JsonIgnore] public bool IsBest => Action.Target == Starter.BestTarget || Action.Target == Starter.GoldTarget || IsTech || IsMastery;
+    /// <summary>Works on the skill's Mastery Guild tasks, quickest points first (Resolved is the action for the task it's on).</summary>
+    [JsonIgnore] public bool IsMastery => Action.Target == Mastery.Target;
     /// <summary>Train an Agility technique: the course and path giving it the most XP, switching as it levels.</summary>
     [JsonIgnore] public bool IsTech => Action.Target.StartsWith(Finesse.TechPrefix);
     [JsonIgnore] public bool IsGold => Action.Target == Starter.GoldTarget;
@@ -147,14 +153,16 @@ public sealed class Step
         Goal.Level => $"until {SkillName} level {Amount}",
         Goal.BankCount => $"until {Amount:N0} {ItemName} in the bank",
         Goal.MoreItems => $"until {Amount:N0} more {ItemName}",
-        Goal.Minutes => $"for {Amount} minute{(Amount == 1 ? "" : "s")}",
+        Goal.Minutes => $"for {Queue.Minutes(Amount)}",
         Goal.Times when IsSlayer => $"{Amount:N0} task{(Amount == 1 ? "" : "s")} done",
         Goal.Times => $"{Amount:N0} time{(Amount == 1 ? "" : "s")}",
         Goal.Gold => $"until you have {Amount:N0} GP",
         Goal.Technique => $"until {ItemName} reaches level {Amount}",
+        Goal.JournalLevel => $"until its journal level {Amount}",
         Goal.Observed => $"until you observe {ItemName}" + (Opens != null ? $" (opens {Opens.Label})" : ""),
         Goal.Knowledge => $"until {ItemName} has {Amount:N0} knowledge",
         Goal.MinorNodes => $"until {ItemName} can unlock minor node {Amount}",
+        Goal.MasteryRank => $"until {ItemName}",
         _ => "",
     };
 
@@ -172,6 +180,7 @@ public sealed class Step
         Restarts = Tries = 0;
         RetryAt = LastRestart = BestCheckAt = 0;
         Resolved = null;
+        MasteryTask = null;
         FailedUntil.Clear();
         Reserve.Clear();
         Gathers = 0;
@@ -196,7 +205,15 @@ public sealed class QueueState
     public bool BankGuard { get; set; } = true;   // pause when the bank is full
     public bool Hud { get; set; } = true;         // show the current step in a corner of the screen
     public bool PageButton { get; set; } = true;   // a Queue button on the game's skill pages
-    public bool RemoveFinished { get; set; }      // take steps off the list once they reach their goal (not while looping)
+    public bool RemoveFinished { get; set; }      // take steps off the list once they reach their goal (not while looping): every queue's default
+    /// <summary>This queue's own choice for taking finished steps off (null: the default above). Saved with the queue.</summary>
+    public bool? RemoveHere { get; set; }
+    /// <summary>A saved queue to load and start when this one ends ("" = none: the idle action). Saved with the queue.</summary>
+    public string Then { get; set; } = "";
+    /// <summary>When a step starts its action, the game shows that skill's page (watch the queue play).</summary>
+    public bool FollowView { get; set; }
+    /// <summary>Finished steps come off this queue: its own choice, else the default.</summary>
+    [JsonIgnore] public bool RemovesFinished => RemoveHere ?? RemoveFinished;
     public float HudX { get; set; } = -1;          // panel position, -1 = default spot (top-left, beside the logo)
     public float HudY { get; set; } = -1;
     public bool HudMin { get; set; }              // folded to one line
@@ -244,6 +261,8 @@ public sealed class QueueState
     public bool FoodSelfFund { get; set; }
     /// <summary>Fastest XP gathering its own ingredients buys what no skill makes from the shop (earning the GP first).</summary>
     public bool SelfBuys { get; set; } = true;
+    /// <summary>Ways Plan an item and "Make what it needs first" don't use (<see cref="Planner.AvoidKinds"/> keys).</summary>
+    public HashSet<string> PlanAvoid { get; set; } = new();
     /// <summary>Turn on a waiting rare event bonus (Aurora and the like) for the skill a step is training.</summary>
     public bool RareEvents { get; set; } = true;
     /// <summary>History keeps this many lines (in the tab and on disk); older ones are dropped.</summary>
@@ -254,6 +273,18 @@ public sealed class QueueState
     public HashSet<string> HistorySeen { get; set; } = new();
     /// <summary>"entity|recipe" to the reward mode it had before a step changed it ("" = none), so it can be put back.</summary>
     public Dictionary<string, string> RewardRestore { get; set; } = new();
+    /// <summary>Mastery steps fishing pick the priority fish and bait that help their task (put back after).</summary>
+    public bool MasteryTune { get; set; } = true;
+    /// <summary>While the queue runs, Course does open Mastery Guild "equip this item" tasks (puts your gear back).</summary>
+    public bool MasteryEquip { get; set; } = true;
+    /// <summary>After an equip task, Chart (when installed) simulates the fight you're in; an upgrade stays on.</summary>
+    public bool KeepUpgrades { get; set; } = true;
+    /// <summary>"bait" and "prio|spot" to what was set before a Mastery step changed it ("" = none), to put back.</summary>
+    public Dictionary<string, string> FishRestore { get; set; } = new();
+    /// <summary>Hunting steps put on the best trap (or go trapless), and bait for guild tasks that need it (put back after).</summary>
+    public bool HuntTune { get; set; } = true;
+    /// <summary>"trap|animal" and "bait|animal" to what was set before a step changed it, to put back.</summary>
+    public Dictionary<string, string> HuntRestore { get; set; } = new();
 }
 
 public sealed record HistoryEntry(DateTime Time, string Text);
@@ -449,6 +480,7 @@ sealed class Queue
         _character = character;
         State = Read(LiveFile) ?? new QueueState();
         Starter.SelfBuys = State.SelfBuys;
+        Mastery.Tune = State.MasteryTune;
         LoadHistory();
         Status = State.Running ? "Resuming" : CanResume ? "Paused" : "Not running";
         Notify();
@@ -484,7 +516,7 @@ sealed class Queue
     {
         name = Safe(name);
         if (name.Length == 0) return;
-        Write(SavedFile(name), new QueueState { Name = name, Loop = State.Loop, Idle = State.Idle, Steps = State.Steps.Select(s => s.Copy()).ToList() });
+        Write(SavedFile(name), new QueueState { Name = name, Loop = State.Loop, Idle = State.Idle, RemoveHere = State.RemoveHere, Then = State.Then, Steps = State.Steps.Select(s => s.Copy()).ToList() });
         _savedSig.Remove(name);
         Edit(() => State.Name = name);
     }
@@ -539,7 +571,7 @@ sealed class Queue
     // What a queue looks like for "changed since you saved it": steps (without their progress), loop and idle action.
     readonly Dictionary<string, (DateTime Time, string Sig)> _savedSig = new();
     static string Signature(QueueState q) =>
-        JsonSerializer.Serialize(new { q.Loop, q.Idle, Steps = q.Steps.Select(s => s.Copy()).ToList() }, s_json);
+        JsonSerializer.Serialize(new { q.Loop, q.Idle, q.RemoveHere, q.Then, Steps = q.Steps.Select(s => s.Copy()).ToList() }, s_json);
 
     /// <summary>The current queue differs from the saved one it was loaded from or saved as (or was never saved).</summary>
     public bool ChangedSinceSaved
@@ -568,10 +600,11 @@ sealed class Queue
             QueueState o = State; // options and gear sets belong to the character, not the saved queue
             State = new QueueState
             {
-                Name = q.Name, Loop = q.Loop, Idle = q.Idle, Steps = q.Steps.Select(s => s.Copy()).ToList(),
+                Name = q.Name, Loop = q.Loop, Idle = q.Idle, RemoveHere = q.RemoveHere, Then = q.Then, Steps = q.Steps.Select(s => s.Copy()).ToList(),
                 Alerts = o.Alerts, FoodGuard = o.FoodGuard, AmmoSwap = o.AmmoSwap, BankGuard = o.BankGuard, Hud = o.Hud, AutoGear = o.AutoGear, SkillGear = o.SkillGear, WeaponRestore = o.WeaponRestore, OffhandRestore = o.OffhandRestore, SlotRestore = o.SlotRestore, SlayerGauntlet = o.SlayerGauntlet, Belts = o.Belts,
                 SlayerSkip = o.SlayerSkip, SlayerExtend = o.SlayerExtend, SlayerReserve = o.SlayerReserve, SlayerRerollLocked = o.SlayerRerollLocked, SlayerAlways = o.SlayerAlways, FinesseGear = o.FinesseGear, FinesseFood = o.FinesseFood, FinesseFloor = o.FinesseFloor, HudX = o.HudX, HudY = o.HudY, HudMin = o.HudMin,
                 FoodSkip = o.FoodSkip, FoodAllow = o.FoodAllow, HealBiggestFirst = o.HealBiggestFirst, FoodOut = o.FoodOut, FoodMake = o.FoodMake, FoodMakeAmount = o.FoodMakeAmount, FoodSelfFund = o.FoodSelfFund, SelfBuys = o.SelfBuys, RareEvents = o.RareEvents, PageButton = o.PageButton, RemoveFinished = o.RemoveFinished, HistoryLimit = o.HistoryLimit, HistoryFlags = o.HistoryFlags, HistorySeen = o.HistorySeen, RewardRestore = o.RewardRestore,
+                MasteryTune = o.MasteryTune, MasteryEquip = o.MasteryEquip, KeepUpgrades = o.KeepUpgrades, FishRestore = o.FishRestore, HuntTune = o.HuntTune, HuntRestore = o.HuntRestore, FollowView = o.FollowView,
             };
             Status = $"Loaded \"{q.Name}\"";
         });
@@ -588,6 +621,7 @@ sealed class Queue
     {
         change();
         Starter.SelfBuys = State.SelfBuys;
+        Mastery.Tune = State.MasteryTune;
         Save();
         Notify();
     }
@@ -1008,6 +1042,66 @@ sealed class Queue
         return cap > 0 ? cap : 120;
     }
 
+    /// <summary>
+    /// What a making step is short of to reach its goal: each ingredient (planner id) with how many the rest of the
+    /// step uses and how many the bank holds, only where the bank holds too few. Empty for anything else.
+    /// </summary>
+    public static List<(string Item, string Name, int Need, int Have)> Shortfall(Game game, PlanData data, Step s)
+    {
+        var list = new List<(string, string, int, int)>();
+        if (s.IsSell || s.IsOpen || s.IsShop || s.IsBest || s.IsSlayer || s.Item.Length == 0) return list;
+        if (s.Goal is not (Goal.BankCount or Goal.MoreItems)) return list;
+        PlanData.Rate? r = Starter.RateFor(game, data, s.Action);
+        if (r == null || r.In.Count == 0) return list;
+        string item = Catalog.Local(s.Item);
+        double outPer = r.Out.FirstOrDefault(x => x.Item == item).PerHour;
+        if (outPer <= 0) return list;
+        double make = s.Goal == Goal.BankCount ? s.Amount - BankCount(game, s.Item) : s.Amount - (s.Begun ? Gained(game, s) : 0);
+        if (make <= 0) return list;
+        foreach (var (input, perHour) in r.In)
+        {
+            int need = (int)Math.Ceiling(make * perHour / outPer - 1e-9);
+            string? full = Catalog.Items(game).Select(i => i.Id).FirstOrDefault(id => Catalog.Local(id) == input);
+            int have = full == null ? 0 : BankCount(game, full);
+            if (need > have) list.Add((input, data.Items.TryGetValue(input, out string? n) ? n : input, need, have));
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// Plans what a making step is short of (<see cref="Shortfall"/>) and puts those steps right before it, in its
+    /// group. Returns how many steps went in (0: nothing missing, or the planner has no way).
+    /// </summary>
+    public int MakeNeedsFirst(Game game, Step s)
+    {
+        PlanData? data = PlanData.Get(Folder, Log);
+        if (data == null) return 0;
+        var shortfall = Shortfall(game, data, s);
+        if (shortfall.Count == 0) return 0;
+        var planner = new Planner(data, game, avoid: State.PlanAvoid);
+        List<PlanLine> lines = planner.PlanMany(shortfall.Select(x => (Item: x.Item, Target: x.Need)));
+        planner.ResolveIds(lines);
+        List<Step> steps = planner.ToSteps(lines);
+        if (steps.Count == 0) return 0;
+        Change("plan what a step needs", () =>
+        {
+            int i = State.Steps.IndexOf(s);
+            if (i < 0) return;
+            if (s.Group.Length == 0) AsGroup(steps.Append(s), $"{Label(s)}, {s.GoalText()}");
+            else foreach (Step n in steps) { n.Group = s.Group; n.GroupName = s.GroupName; }
+            State.Steps.InsertRange(i, steps);
+        });
+        Note($"{Label(s)}: planned what it needs first ({string.Join(", ", shortfall.Select(x => $"{x.Need - x.Have:N0} {x.Name}"))}), {steps.Count} step{(steps.Count == 1 ? "" : "s")}");
+        return steps.Count;
+    }
+
+    /// <summary>The journal level of the animal a hunting step hunts (0 when it isn't one).</summary>
+    public static int JournalLevel(Game game, Step s) => Hunting.Animal(game, s.Action)?.JournalEntry.Experience.Level ?? 0;
+
+    /// <summary>"45 min", "12 h", "12 h 5 min".</summary>
+    public static string Minutes(int minutes) =>
+        minutes < 60 ? $"{minutes} min" : minutes % 60 == 0 ? $"{minutes / 60} h" : $"{minutes / 60} h {minutes % 60} min";
+
     public static int BankCount(Game game, string itemId)
     {
         ActionComponent? any = Catalog.AnyAction(game);
@@ -1021,6 +1115,7 @@ sealed class Queue
 
     bool _countDirty;
     double _countSaveAt;
+    double _wearAt;
 
     /// <summary>One action done (a kill, a finished slayer task): counts for the Times goal of the step the queue is
     /// on, when it is that step's kind of action. Not while paused, and not for a step waiting under a refill above
@@ -1050,8 +1145,19 @@ sealed class Queue
             {
                 // Raised for every finished action (also on the offline thread); sub-steps like hunting's tracking are skipped.
                 if (e.IsSubAction || sender is not ActionComponent c || c.Entity is GamesByMalcs.Melvor2.Entities.Combat.CombatEntity) return;
+                // A swing at a tree, a hit on a rock that gives nothing, or one strike of a smithed item is not a finished
+                // one: trees and smithing count below when the tree falls or the item is made.
+                if (c is GamesByMalcs.Melvor2.Entities.Woodcutting.WoodcuttingActionComponent or GamesByMalcs.Melvor2.Components.ArtisanAction.ArtisanActionComponent) return;
+                if (e is GamesByMalcs.Melvor2.Entities.Mining.RockMinedEventArgs { WasBroken: false }) return;
                 Counted(c.Entity.Id);
             });
+            foreach (GameEntity ent in game.Entities.GetAllObjects())
+                foreach (var comp in ent.Components.Values)
+                {
+                    string id = ent.Id;
+                    if (comp is GamesByMalcs.Melvor2.Entities.Woodcutting.WoodcuttingActionComponent wc) wc.TreeCut += (_, _) => Counted(id);
+                    else if (comp is GamesByMalcs.Melvor2.Components.ArtisanAction.ArtisanActionComponent ar) ar.RecipeCreated += (_, _) => Counted(id);
+                }
             // Combat does not report "action performed"; a kill is its action.
             var combat = game.Entities.GetAllObjects().OfType<GamesByMalcs.Melvor2.Entities.Combat.CombatEntity>().FirstOrDefault();
             if (combat != null)
@@ -1127,6 +1233,8 @@ sealed class Queue
                 }
             case Goal.Technique:
                 return $"level {Finesse.Technique(game, s.Item)?.Experience.Level ?? 0} / {s.Amount}";
+            case Goal.JournalLevel:
+                return $"journal level {JournalLevel(game, s)} / {s.Amount}";
             case Goal.Observed:
                 return Observed(game, s) ? "observed" : "watching for it (random)";
             case Goal.Gold:
@@ -1135,10 +1243,11 @@ sealed class Queue
                     return $"{gp:N0} / {s.Amount:N0} GP";
                 }
             case Goal.Times: return $"{(s.Begun ? s.TimesDone : 0):N0} / {s.Amount:N0}";
+            case Goal.MasteryRank: return Mastery.Progress(game, s.Action.Entity, s.Item, s.Resolved);
             case Goal.Minutes:
-                if (!s.Begun) return $"{s.Amount} min";
+                if (!s.Begun) return Minutes(s.Amount);
                 double left = s.Amount - Elapsed(s).TotalMinutes;
-                return left > 0 ? $"{Math.Ceiling(left)} min left" : "done";
+                return left > 0 ? $"{Minutes((int)Math.Ceiling(left))} left" : "done";
             default: return "";
         }
     }
@@ -1225,6 +1334,15 @@ sealed class Queue
                     if (left <= 0) return 0;
                     return rate != null && rate.Sec > 0 ? left * rate.Sec / 3600 : null;
                 }
+            case Goal.JournalLevel:
+                {
+                    if (Hunting.Animal(game, act) is not { } animal) return null;
+                    var jx = animal.JournalEntry.Experience;
+                    double left = jx.Table.GetXpForLevel(Math.Min(s.Amount, jx.LevelCap)) - jx.Xp;
+                    if (left <= 0) return 0;
+                    double perHour = Hunting.JournalXpPerHour(game, animal);
+                    return perHour > 0 ? left / perHour : null;
+                }
             case Goal.Technique:
                 {
                     var tech = Finesse.Technique(game, s.Item);
@@ -1235,6 +1353,8 @@ sealed class Queue
                     double perHour = Finesse.TechXpHourFor(game, act, tech);
                     return perHour > 0 ? left / perHour : null;
                 }
+            case Goal.MasteryRank:
+                return Mastery.HoursTo(game, s.Action.Entity, s.Item);
             case Goal.Knowledge:
             case Goal.MinorNodes:
                 {
@@ -1287,8 +1407,10 @@ sealed class Queue
         Goal.Times => s.Begun && s.TimesDone >= s.Amount,
         Goal.Gold => ShopSource.Gp(game) >= s.Amount,
         Goal.Technique => (Finesse.Technique(game, s.Item)?.Experience.Level ?? 0) >= s.Amount,
+        Goal.JournalLevel => JournalLevel(game, s) >= s.Amount,
         Goal.Observed => Observed(game, s),
         Goal.Knowledge => Knowledge(game, s) >= s.Amount,
+        Goal.MasteryRank => Mastery.Reached(game, s.Action.Entity, s.Item),
         // Past the last node there is nothing to wait for.
         Goal.MinorNodes => Constellation(game, s) is { } c && (c.AvailableMinorNodeCount >= s.Amount || NodeKnowledge(c.Constellation, s.Amount) < 0),
         _ => false,
@@ -1499,7 +1621,28 @@ sealed class Queue
         bool changed = false;
         foreach (Step s in current) changed |= Run(game, s, now);
         UseRareEvents(game, CurrentSteps());
-        if (State.RemoveFinished && !State.Loop && State.Steps.RemoveAll(x => x.Finished) > 0) changed = true;
+        // Mastery Guild "equip this item" tasks: put the item on for a moment, then your own gear back.
+        if (State.MasteryEquip && now >= _wearAt)
+        {
+            _wearAt = now + 30;
+            string worn = Mastery.WearTasks(game, null, State.KeepUpgrades ? Note : null);
+            if (worn.Length > 0) { Note("Mastery Guild: " + worn); changed = true; }
+        }
+        // Traps, trapless and bait the queue changed go back once no step is hunting.
+        if (State.HuntRestore.Count > 0 && !CurrentSteps().Any(x => !x.Done && Hunting.Animal(game, x.Effective) != null))
+        {
+            string huntBack = Hunting.Restore(game, State);
+            if (huntBack.Length > 0) Note("Put back " + huntBack);
+            changed = true;
+        }
+        // The priority fish and bait a Mastery step picked go back once no Mastery step is fishing.
+        if (State.FishRestore.Count > 0 && !CurrentSteps().Any(x => !x.Done && x.IsMastery && x.Resolved != null && Mastery.FishSpot(game, x.Resolved) != null))
+        {
+            string back = Mastery.RestoreFishing(game, State);
+            if (back.Length > 0) Note("Put back " + back);
+            changed = true;
+        }
+        if (State.RemovesFinished && !State.Loop && State.Steps.RemoveAll(x => x.Finished) > 0) changed = true;
         // Recipes a finished (or switched-away) step changed to the Sacrificial Anvil or Astral Offerings go back.
         if (State.RewardRestore.Count > 0)
         {
@@ -1517,6 +1660,17 @@ sealed class Queue
         if (changed) { Save(); Notify(); }
         // A Times goal's count changes without anything else changing: save it now and then, so closing the game keeps it.
         else if (_countDirty && now >= _countSaveAt) { _countSaveAt = now + 30; Save(); }
+    }
+
+    /// <summary>History for a Mastery step moving on: the task it finished, and the one it starts.</summary>
+    void NoteMastery(Game game, Step s, ActionRef top)
+    {
+        Mastery.Pick? was = s.MasteryTask, next = Mastery.On(game, s.Action.Entity, top);
+        if (next != null && (next.Task.IsComplete || next.Task == was?.Task)) next = null;
+        s.MasteryTask = next;
+        string done = was != null && was.Task.IsComplete ? $"finished {Mastery.Describe(was.Task)} (+{was.Points} point{(was.Points == 1 ? "" : "s")}); " : "";
+        if (next != null) Note($"{s.Action.Label}: {done}next, {Mastery.Describe(next.Task)}");
+        else if (done.Length > 0) Note($"{s.Action.Label}: {done.TrimEnd(' ', ';')}");
     }
 
     /// <summary>"Woodcutting: Mahogany Tree", or for a train-a-skill step "Train Woodcutting (Mahogany Tree)".</summary>
@@ -1548,7 +1702,19 @@ sealed class Queue
     bool Run(Game game, Step s, double now)
     {
         int index = State.Steps.IndexOf(s);
-        string StartIt(ActionRef r) => Starter.Start(game, r);
+        string StartIt(ActionRef r)
+        {
+            // Hunting: the best trap (or trapless), and bait for a guild task that counts only baited catches.
+            if (State.HuntTune && Hunting.Animal(game, r) is { } hAnimal)
+            {
+                var (hDid, hProblem) = Hunting.Prepare(game, State, hAnimal, s.IsMastery && Mastery.NeedsBait(s.MasteryTask ?? Mastery.On(game, s.Action.Entity, r)));
+                if (hDid.Length > 0) Note($"{Label(s)}: {hDid}");
+                if (hProblem.Length > 0) return hProblem;
+            }
+            string started = Starter.Start(game, r);
+            if (started.Length == 0 && State.FollowView) ShowCurrentSkill();
+            return started;
+        }
 
         if (s.IsSell)
         {
@@ -1584,7 +1750,7 @@ sealed class Queue
             return true;
         }
 
-        if (!s.Begun && s.Goal is Goal.Level or Goal.BankCount or Goal.Gold or Goal.Technique or Goal.Observed or Goal.Knowledge or Goal.MinorNodes && Reached(game, s))
+        if (!s.Begun && s.Goal is Goal.Level or Goal.BankCount or Goal.Gold or Goal.Technique or Goal.JournalLevel or Goal.Observed or Goal.Knowledge or Goal.MinorNodes or Goal.MasteryRank && Reached(game, s))
             return Done(s, $"{s.Action.Label}: goal already met", "already met");
 
         bool switched = false;
@@ -1622,10 +1788,29 @@ sealed class Queue
                 .FirstOrDefault(c => !s.FailedUntil.TryGetValue(c.Target, out double until) || now >= until);
             if (top != null && (s.Resolved == null || s.Resolved.Target != top.Target || s.Resolved.Area != top.Area))
             {
-                if (s.Resolved != null) Note($"{s.Action.Label}: switching to {top.Label}");
+                if (s.IsMastery) NoteMastery(game, s, top);
+                else if (s.Resolved != null) Note($"{s.Action.Label}: switching to {top.Label}");
                 s.Resolved = top;
                 switched = true;
                 if (s.Begun) { s.Waiting = true; s.RetryAt = 0; }
+            }
+            // Same action, but its task finished (the next tier of it is now the quickest): note it.
+            else if (s.IsMastery && top != null)
+            {
+                if (s.MasteryTask is { } mDone && mDone.Task.IsComplete) NoteMastery(game, s, top);
+                else if (s.MasteryTask == null && Mastery.On(game, s.Action.Entity, top) is { } mOn && !mOn.Task.IsComplete) s.MasteryTask = mOn;
+            }
+            // Hunting for a task: bait on when the task counts only baited catches, and the best trap.
+            if (s.IsMastery && State.HuntTune && s.Resolved != null && Hunting.Animal(game, s.Resolved) is { } mAnimal)
+            {
+                var (mDid, _) = Hunting.Prepare(game, State, mAnimal, Mastery.NeedsBait(s.MasteryTask ?? Mastery.On(game, s.Action.Entity, s.Resolved)));
+                if (mDid.Length > 0) { Note($"{s.Action.Label}: {mDid}"); switched = true; }
+            }
+            // Fishing for a task: the priority fish and bait that help it.
+            if (s.IsMastery && State.MasteryTune && s.Resolved != null)
+            {
+                string tuned = Mastery.TuneFishing(game, State, s.Resolved, s.MasteryTask ?? Mastery.On(game, s.Action.Entity, s.Resolved));
+                if (tuned.Length > 0) { Note($"{s.Action.Label}: {tuned}"); switched = true; }
             }
             if (top == null && s.Resolved == null)
             {
@@ -1633,6 +1818,7 @@ sealed class Queue
                 s.State = PlanData.Loaded == null && (s.IsGold || s.Funding != Funding.Bank) ? "waiting for the planner data (" + PlanData.State + ")"
                     : s.Funding == Funding.None ? "waiting: everything here uses something from the bank"
                     : s.Funding == Funding.Self ? "waiting: nothing here can be gathered for at your levels"
+                    : s.IsMastery ? "waiting: no Mastery Guild task left that Course can work on (the rest are yours to do)"
                     : s.IsGold ? "waiting: nothing makes GP with what you have"
                     : Opener.IsShut(game, s.Action) ? "waiting: nothing to train yet"
                     : "waiting: nothing to train with what's in the bank (Materials: gather the ingredients itself would get them)";
@@ -2079,6 +2265,27 @@ sealed class Queue
         return true;
     }
 
+    readonly List<DateTime> _handovers = new();
+
+    /// <summary>
+    /// Shows the page of the skill the game's current action belongs to: what the sidebar's current-action button does.
+    /// On the main thread at the end of the frame, and never while the game catches up on time away.
+    /// </summary>
+    static void ShowCurrentSkill()
+    {
+        if (GameAccess.IsComputingOffline) return;
+        Godot.Callable.From(() =>
+        {
+            try
+            {
+                if (KitGame.View() is not { } view) return;
+                object? bar = typeof(GamesByMalcs.Melvor2.GameMenus.GameView).GetProperty("Sidebar", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)?.GetValue(view);
+                bar?.GetType().GetMethod("ActiveActionButtonPressedHandler", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)?.Invoke(bar, null);
+            }
+            catch { }
+        }).CallDeferred();
+    }
+
     void Finish(Game game)
     {
         if (State.Loop && State.Steps.Count > 0)
@@ -2093,7 +2300,25 @@ sealed class Queue
         State.Running = false;
         Status = "Finished";
         RewardModes.Restore(game, State, Array.Empty<ActionRef>());
+        if (Mastery.RestoreFishing(game, State) is { Length: > 0 } fishBack) Note($"Queue finished: put back {fishBack}");
+        if (Hunting.Restore(game, State) is { Length: > 0 } huntBack) Note($"Queue finished: put back {huntBack}");
         if (State.AutoGear && CombatSetup.Restore(game, State) is { Length: > 0 } back) Note($"Queue finished: {back}");
+        // Then another saved queue: load it and start it (not when queues keep handing over within a minute: they
+        // have nothing left to do, and would flip back and forth).
+        if (State.Then.Length > 0 && SavedExists(State.Then))
+        {
+            DateTime nowUtc = DateTime.UtcNow;
+            _handovers.RemoveAll(t => (nowUtc - t).TotalSeconds > 60);
+            if (_handovers.Count < 3)
+            {
+                _handovers.Add(nowUtc);
+                string next = State.Then, was = State.Name;
+                Note($"Queue \"{(was.Length > 0 ? was : "unsaved")}\" finished; loading \"{next}\"");
+                LoadSaved(next);
+                if (State.Steps.Count > 0) { Start(); return; }
+            }
+            else Note($"Not loading \"{State.Then}\": queues handed over 3 times in a minute with nothing to do");
+        }
         if (State.Idle != null) { { WearIdle(game); Starter.Start(game, State.Idle); } Status += $"; now {State.Idle.Label}"; }
         Raise("Queue finished" + (State.Idle != null ? $"; now {State.Idle.Label}" : ""));
         Save();

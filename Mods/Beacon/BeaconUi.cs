@@ -41,7 +41,7 @@ sealed class Toasts
             var card = new PanelContainer { Theme = Kit.Theme, ThemeTypeVariation = "Card", MouseFilter = Control.MouseFilterEnum.Stop };
             card.MouseDefaultCursorShape = Control.CursorShape.PointingHand;
             card.TooltipText = "Click to dismiss";
-            Color c = a.Kind is Kind.LevelUp or Kind.Pet or Kind.NewItem ? Kit.Good : Kit.Gold;
+            Color c = a.Kind is Kind.LevelUp or Kind.MasteryRank or Kind.Pet or Kind.NewItem ? Kit.Good : Kit.Gold;
             var label = Kit.Label(a.Text, c, 15);
             label.MouseFilter = Control.MouseFilterEnum.Ignore;
             card.AddChild(label);
@@ -109,7 +109,7 @@ sealed class BeaconWindow
     /// <summary>Alerts in groups, so the list reads in parts.</summary>
     static readonly (string Name, Kind[] Kinds)[] s_groups =
     {
-        ("Skills and drops", new[] { Kind.LevelUp, Kind.Pet, Kind.NewItem, Kind.RareDrop }),
+        ("Skills and drops", new[] { Kind.LevelUp, Kind.MasteryRank, Kind.Pet, Kind.NewItem, Kind.RareDrop }),
         ("Combat and food", new[] { Kind.LowFood, Kind.NoFood }),
         ("Bank and shop", new[] { Kind.BankFull, Kind.ShopBought, Kind.ShopUnlocked }),
         ("Your character and the other mods", new[] { Kind.Idle, Kind.Farming, Kind.Queue }),
@@ -119,6 +119,7 @@ sealed class BeaconWindow
     static readonly Dictionary<Kind, string> s_short = new()
     {
         [Kind.LevelUp] = "A skill levels up",
+        [Kind.MasteryRank] = "A Mastery Guild ranks up",
         [Kind.Pet] = "You find a pet",
         [Kind.NewItem] = "A new item enters your bank",
         [Kind.RareDrop] = "A rare drop comes in",

@@ -2,6 +2,25 @@ Extract the zips into the Melvor Idle 2 game folder (next to the game's program)
 
 Already using Melvor Mod Loader? Keep it and extract only the mod zips you want. Astrolabe mods now run on either loader. Update all Astrolabe mods together with this release.
 
+## 0.5.9
+- Chart 0.1.0 (new, F2): a combat simulator using the game's own combat on a hidden copy of you. Ranks every fight per hour with 95% ranges (slayer tasks too), compares setups on the same dice, and finds the best gear, prayers, potions and spell for a fight or a drop, the best of what you own, and the items and upgrades worth getting.
+- Course 0.16.0: equip tasks keep the item on when Chart finds it's an upgrade for the fight you're in.
+- Course 0.16.0: Mastery Guild steps: work through a skill's guild tasks, quickest points first, until a rank ("Fishing until Skilled Angler").
+- Course 0.16.0: fishing for guild tasks picks the priority fish and bait that help each task (yours go back after).
+- Course 0.16.0: equip tasks done for you: the item goes on for a moment, your gear goes straight back.
+- Course 0.16.0: Mastery tab: every guild's rank, the next one, time to it, and queue to it in one click.
+- Course 0.16.0: Hunting picks trapless or the best trap, bait for guild tasks that need it, and times every hunting guild task.
+- Course 0.16.0: "times" goals count felled trees, mined ores and finished smithed or crafted items, not each swing or strike (#4).
+- Course 0.16.0: chain saved queues (load and start another when one ends), and per-queue "take finished steps off".
+- Course 0.16.0: optional: the game follows the queue to each skill's page.
+- Course 0.16.0: Plan an item can avoid Thieving, Combat drops, Shops or Chests (cook the Apple Pie, don't thieve it).
+- Course 0.16.0: right-click a making step and pick "Make what it needs first" to plan the missing ingredients before it.
+- Course 0.16.0: "time passes" takes hours and minutes.
+- Course 0.16.0: hunting steps can run until the animal's journal reaches a level.
+- Course 0.16.0: toolbelt sets top a consumable up to its refill amount and leave the rest in the bank (thanks luosky, #5).
+- Beacon 0.5.4: Mastery Guild rank-up alert.
+- Spyglass 0.5.3: item tooltips show the guild tasks the item counts toward.
+
 ## 0.5.8
 - Course 0.15.1: name a group when you make one, and rename any group (right-click).
 - Course 0.15.1: drag a step into or out of a group, or right-click it to put it in the group next to it; Up and Down reorder inside a group.

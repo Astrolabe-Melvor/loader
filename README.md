@@ -29,6 +29,7 @@ To remove, delete `override.cfg` and the folder `data_MelvorModLoader_windows_x8
 | Spyglass | F10 | Where any item comes from and what it is for; plan it in Course. |
 | Anchor | F4 | Save backups on a timer, with notes; restore from inside the game. |
 | Deckhand | F3 | Ranching petting and repairs, the grain mill kept running, farming warnings. |
+| Chart | F2 | A combat simulator running the game's own combat on a hidden copy of you: every fight ranked per hour (slayer tasks too), setups compared, and the best gear, prayers, potions and spell for a fight or a drop, with the upgrades worth getting. |
 
 Found a bug? F1 > **Report a bug** copies everything needed; paste it into [a new issue](https://github.com/Astrolabe-Melvor/loader/issues/new).
 

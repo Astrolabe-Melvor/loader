@@ -156,13 +156,27 @@ sealed class Planner
     /// <summary>Items no skill makes can be bought from the shop with GP (the GP earned first).</summary>
     readonly bool _buy;
 
+    /// <summary>Ways to get things the plan must not use (see <see cref="AvoidKinds"/>): a skill's name (Thieving),
+    /// Combat (monster drops), Shops, Chests (chests, packs and clumps).</summary>
+    readonly HashSet<string> _avoid;
+
+    /// <summary>The "Avoid" choices of Plan an item: (key, label).</summary>
+    public static readonly (string Key, string Label)[] AvoidKinds =
+    {
+        ("Thieving", "Thieving"), ("Combat", "Combat drops"), ("Shops", "Shops"), ("Chests", "Chests and packs"),
+    };
+
+    bool Avoided(PlanData.Rate r) => _avoid.Contains(r.Skill) || _avoid.Contains(Local(r.Skill));
+
     /// <param name="buy">Buy what no skill makes; by default only when not self-funded.</param>
-    public Planner(PlanData data, Game game, bool selfFunded = false, bool? buy = null)
+    /// <param name="avoid">Ways not to use (see <see cref="AvoidKinds"/>).</param>
+    public Planner(PlanData data, Game game, bool selfFunded = false, bool? buy = null, IEnumerable<string>? avoid = null)
     {
         _data = data;
         _game = game;
         _self = selfFunded;
-        _buy = buy ?? !selfFunded;
+        _avoid = new HashSet<string>(avoid ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+        _buy = (buy ?? !selfFunded) && !_avoid.Contains("Shops");
         foreach (GameEntity e in game.Entities.GetAllObjects())
         {
             ExperienceComponent? xp = e.Components.Values.OfType<ExperienceComponent>().FirstOrDefault();
@@ -242,6 +256,7 @@ sealed class Planner
                 // Shut actions count only at "any level", and only when the plan can open them (Moonlight Minnow
                 // is cooked from fish caught at a spot found through Astrology).
                 if (Closed(r) && (!anyLevel || Unlock(r) == null)) continue;
+                if (Avoided(r)) continue;
                 double ic = InCost(r.In);
                 if (double.IsInfinity(ic)) continue;
                 foreach (var (item, perHour) in r.Out)
@@ -252,6 +267,7 @@ sealed class Planner
                 }
             }
             // Chests, packs and clumps: opening is instant, so an item costs its box's hours over what one open gives.
+            if (!_avoid.Contains("Chests"))
             foreach (var (item, box, per) in Containers.All(_game))
                 if (cost.TryGetValue(box, out double bh) && bh / per < (cost.TryGetValue(item, out double old) ? old : double.PositiveInfinity) - 1e-12)
                 { cost[item] = bh / per; changed = true; }
@@ -340,19 +356,22 @@ sealed class Planner
         seen = new HashSet<string>(seen) { item };
 
         // Cheapest action you can do now; failing that, the cheapest at any level (flagged).
-        PlanData.Rate? best = null;
-        double bestH = double.PositiveInfinity, bestOut = 0;
+        PlanData.Rate? best = null, fallback = null;
+        double bestH = double.PositiveInfinity, bestOut = 0, fallbackOut = 0;
         foreach (bool anyLevel in new[] { false, true })
         {
             foreach (var r in _data.Rates)
             {
                 if (!anyLevel && r.Level > Level(r.Skill)) continue;
-                if (Closed(r)) continue;
+                if (Closed(r) || Avoided(r)) continue;
                 double o = r.Out.FirstOrDefault(x => x.Item == item).PerHour;
                 if (o <= 0) continue;
                 double ic = r.In.Sum(x => x.PerHour * UnitCost(x.Item));
                 double h = need * (1 + ic) / o;
                 if (h < bestH) { best = r; bestH = h; bestOut = o; }
+                // Makes it, but something it uses has no timed way to get it (Apples come from trees and drops):
+                // still the way to go when nothing timed is left, its ingredients listed to bring or grow.
+                else if (fallback == null) { fallback = r; fallbackOut = o; }
             }
             if (best != null) break;
         }
@@ -364,7 +383,7 @@ sealed class Planner
         }
         line.Need += need;
 
-        if (best == null && BoxFor(item) is { } opener)
+        if (best == null && !_avoid.Contains("Chests") && BoxFor(item) is { } opener)
         {
             // No skill makes it, but a chest or pack you can get gives it: get those, then open them.
             line.Box = opener.Box.Id;
@@ -426,14 +445,16 @@ sealed class Planner
             foreach (var r in _data.Rates)
             {
                 double o = r.Out.FirstOrDefault(x => x.Item == item).PerHour;
-                if (o <= 0 || !Closed(r)) continue;
+                if (o <= 0 || !Closed(r) || Avoided(r)) continue;
                 double ic = r.In.Sum(x => x.PerHour * UnitCost(x.Item));
                 double h = need * (1 + ic) / o;
                 if (h >= bestH || Unlock(r) is not { } way) continue;
                 best = r; bestH = h; bestOut = o; unlock = way;
             }
 
-        if (best == null && Catalog.MonsterFor(_game, item) is ActionChoice monster)
+        if (best == null && fallback != null) { best = fallback; bestOut = fallbackOut; }
+
+        if (best == null && !_avoid.Contains("Combat") && Catalog.MonsterFor(_game, item) is ActionChoice monster)
         {
             // No skill makes it, but a monster drops it: fight that monster until the bank holds enough.
             line.Drop = true;
@@ -442,11 +463,23 @@ sealed class Planner
             if (!order.Contains(item)) order.Add(item);
             return;
         }
-        if (best == null && _data.Rates.FirstOrDefault(r => r.Out.Any(x => x.Item == item && x.PerHour > 0) && Closed(r)) is { } shut)
+        if (best == null && _data.Rates.FirstOrDefault(r => r.Out.Any(x => x.Item == item && x.PerHour > 0) && Closed(r) && !Avoided(r)) is { } shut)
         {
             line.Problem = $"only {shut.Name} makes this, and it isn't open for you yet";
             if (!order.Contains(item)) order.Add(item);
             return;
+        }
+        if (best == null && _avoid.Count > 0)
+        {
+            // Only a way the plan avoids gets it: say so instead of "bring it yourself".
+            PlanData.Rate? skipped = _data.Rates.FirstOrDefault(r => r.Out.Any(x => x.Item == item && x.PerHour > 0) && Avoided(r));
+            bool dropOnly = skipped == null && _avoid.Contains("Combat") && Catalog.MonsterFor(_game, item) != null;
+            if (skipped != null || dropOnly)
+            {
+                line.Problem = skipped != null ? $"only {skipped.Skill} gets this, and the plan avoids it" : "only a monster drops this, and the plan avoids combat";
+                if (!order.Contains(item)) order.Add(item);
+                return;
+            }
         }
         if (best == null)
         {

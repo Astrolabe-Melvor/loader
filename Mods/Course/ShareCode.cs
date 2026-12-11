@@ -100,7 +100,7 @@ static class ShareCode
                 step.ItemName = ev.Event.DisplayName.GetPluralText(1);
                 step.Opens = opens!.Ref;
             }
-            else if (itemLocal.Length > 0 && step.Goal is not (Goal.Technique or Goal.Knowledge or Goal.MinorNodes))
+            else if (itemLocal.Length > 0 && step.Goal is not (Goal.Technique or Goal.Knowledge or Goal.MinorNodes or Goal.MasteryRank))
             {
                 string? id = ItemId(itemLocal);
                 if (id == null) { problems.Add($"Unknown item {itemLocal}"); continue; }
@@ -148,6 +148,17 @@ static class ShareCode
                 step.Action = new ActionRef { Entity = skill.Id, Target = Slayer.Target, Label = "Slayer tasks" };
             else if (target == Starter.GoldTarget)
                 step.Action = new ActionRef { Entity = skill.Id, Target = Starter.GoldTarget, Label = $"Most GP: {skill.Name}" };
+            else if (target == Mastery.Target)
+            {
+                step.Action = new ActionRef { Entity = skill.Id, Target = Mastery.Target, Label = $"{skill.Name}: Mastery Guild tasks" };
+                if (step.Goal == Goal.MasteryRank)
+                {
+                    var rank = Mastery.Guild(game, skill.Id) is { } guild ? Mastery.Ranks(guild).FirstOrDefault(r => Catalog.Local(r.Id) == itemLocal) : null;
+                    if (rank == null) { problems.Add($"Unknown Mastery Guild rank {itemLocal} for {a}"); continue; }
+                    step.Item = rank.Id;
+                    step.ItemName = rank.DisplayName.ToString();
+                }
+            }
             else if (target.StartsWith(Finesse.TechPrefix))
             {
                 var tech = Finesse.Technique(game, target[Finesse.TechPrefix.Length..]);

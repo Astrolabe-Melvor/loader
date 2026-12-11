@@ -87,8 +87,8 @@ static class Belts
     public static List<BeltSlot> Capture(Game game, string skillId) =>
         Slots(game, skillId).Where(s => s.Item != null).Select(s => new BeltSlot { Slot = s.Slot.Id, Item = s.Item!.Id }).ToList();
 
-    /// <summary>Puts the set on: each item from the bank into its slot, consumables topped up with all the bank holds,
-    /// and slots set to take off emptied. Slots the set does not list are left alone. Returns what changed.</summary>
+    /// <summary>Puts the set on: each item from the bank into its slot, consumables topped up to the refill amount (all
+    /// the bank holds when the refill is 0), and slots set to take off emptied. Slots the set does not list are left alone. Returns what changed.</summary>
     public static string Apply(Game game, BeltSet set)
     {
         IToolbeltEntity? owner = Entity(game, set.Skill);
@@ -110,17 +110,24 @@ static class Belts
             if (!si.Unlocked) { said.Add($"{si.Slot.DisplayName} slot is locked"); continue; }
             long bank = Queue.BankCount(game, item.Id);
             bool consumable = item.Capabilities.TryGet<ToolbeltCapability>(out ToolbeltCapability? cap) && cap != null && cap.CanEquipQuantity;
+            // The refill amount is the total wanted in the slot (EquipItem adds to a stack already there); 0 means all
+            // the bank holds. A stack already at or over it is left alone: taking some off could fail on a full bank.
+            // (From luosky's pull request #5.)
+            int equipped = si.Item == item ? Math.Max(0, si.Quantity) : 0;
+            long wanted = !consumable ? 1 : bs.Refill > 0 ? Math.Max(0, bs.Refill - equipped) : long.MaxValue;
+            int quantity = (int)Math.Min(int.MaxValue, Math.Min(wanted, Math.Max(0, bank)));
             if (si.Item == item)
             {
-                if (consumable && bank > 0)
+                if (consumable && quantity > 0)
                 {
-                    owner.ToolbeltEquipping.EquipItem(item, (int)Math.Min(int.MaxValue, bank), si.Slot);
-                    said.Add($"topped up {item.DisplayName}");
+                    int before = si.Quantity;
+                    owner.ToolbeltEquipping.EquipItem(item, quantity, si.Slot);
+                    said.Add(si.Quantity > before ? $"topped up {item.DisplayName}" : $"could not top up {item.DisplayName}");
                 }
                 continue;
             }
             if (bank <= 0) { if (bs.Refill == 0) said.Add($"no {item.DisplayName} in the bank"); continue; }
-            owner.ToolbeltEquipping.EquipItem(item, consumable ? (int)Math.Min(int.MaxValue, bank) : 1, si.Slot);
+            owner.ToolbeltEquipping.EquipItem(item, Math.Max(1, quantity), si.Slot);
             said.Add(owner.Toolbelt.IsItemEquipped(item) ? $"put on {item.DisplayName}" : $"could not put on {item.DisplayName}");
         }
         return string.Join(", ", said);

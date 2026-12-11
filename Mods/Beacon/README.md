@@ -5,6 +5,7 @@ Tells you when something needs you. Built on Astrolabe Loader. **F8** sets it up
 ## Alerts
 
 - A skill levels up
+- A skill's Mastery Guild reaches a new rank
 - You find a pet
 - An item enters your bank for the first time ever on this character
 - Combat food is running low (you pick how many is low) or runs out

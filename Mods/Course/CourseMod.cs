@@ -35,6 +35,20 @@ public sealed class CourseMod : IMod
         });
         MoveOldData(ctx);
         _queue = new Queue(ctx.Directory, ctx.Log);
+        // Chart adds a fight it simulated: ("area id", "enemy id" or "" for a dungeon, "name"). An hour, gear left as is.
+        Messages.Subscribe("course.fight", data =>
+        {
+            if (data is not ValueTuple<string, string, string> (string area, string enemy, string name)) return;
+            if (KitGame.Current is not GamesByMalcs.Melvor2.Game g || _queue == null) return;
+            var combat = System.Linq.Enumerable.FirstOrDefault(System.Linq.Enumerable.OfType<GamesByMalcs.Melvor2.Entities.Combat.CombatEntity>(g.Entities.GetAllObjects()));
+            if (combat == null) return;
+            _queue.Add(new Step
+            {
+                Action = new ActionRef { Entity = combat.Id, Target = enemy.Length > 0 ? enemy : area, Area = area, Label = $"{combat.DisplayName}: {name}" },
+                Goal = Goal.Minutes, Amount = 60, Gear = "*keep",
+            });
+            _queue.Raise($"Added {name} from Chart: an hour, in the gear you wear (edit the step to change it)");
+        });
         _inbox = new Inbox(ctx.Directory, _queue, ctx.Log);
         _entry = ctx.AddWindow("Course", Toggle, Key.F6);
         _entry.Changed += () => _window?.SetKeyLabel(_entry.KeyLabel);

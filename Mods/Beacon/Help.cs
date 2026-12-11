@@ -3,7 +3,7 @@ namespace Astrolabe.Beacon;
 static class Help
 {
     public const string Text = """
-[b]Beacon[/b] tells you when something needs you: a level up, a pet, a brand new item, low or no food, a nearly full bank, a character doing nothing, or (with Hold) a shop purchase bought or unlocked by your shop rules.
+[b]Beacon[/b] tells you when something needs you: a level up, a Mastery Guild rank, a pet, a brand new item, low or no food, a nearly full bank, a character doing nothing, or (with Hold) a shop purchase bought or unlocked by your shop rules.
 
 Four sections, picked on the left. [b]Alerts[/b], in groups: each alert can show a note at the top of the screen, flash the taskbar when the game is in the background, and post to Discord. [i]At[/i] sets when some fire (food left, bank slots left, time idle). [i]Send a test[/i] fires one as if it happened. An alert fires once, then again only after its cause has cleared.
 

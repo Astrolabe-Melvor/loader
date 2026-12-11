@@ -11,6 +11,7 @@ using GamesByMalcs.Melvor2;
 using GamesByMalcs.Melvor2.Components.Actions;
 using GamesByMalcs.Melvor2.Components.CombatFood;
 using GamesByMalcs.Melvor2.Components.Experience;
+using GamesByMalcs.Melvor2.Components.MasteryGuild;
 using GamesByMalcs.Melvor2.Entities;
 using GamesByMalcs.Melvor2.Entities.Combat;
 using GamesByMalcs.Melvor2.EventBus;
@@ -18,7 +19,7 @@ using MelvorModLoader;
 
 namespace Astrolabe.Beacon;
 
-public enum Kind { LevelUp, Pet, NewItem, LowFood, NoFood, BankFull, Idle, ShopBought, ShopUnlocked, Farming, Queue, RareDrop }
+public enum Kind { LevelUp, Pet, NewItem, LowFood, NoFood, BankFull, Idle, ShopBought, ShopUnlocked, Farming, Queue, RareDrop, MasteryRank }
 
 /// <summary>How one kind of alert is delivered.</summary>
 public sealed class Rule
@@ -46,7 +47,7 @@ public sealed class Options
     {
         if (!Rules.TryGetValue(k, out Rule? r))
             // Course plays its own sound for queue alerts, so Beacon only shows them unless asked.
-            Rules[k] = r = k == Kind.Queue ? new Rule { Chime = "", Flash = false } : new Rule { Discord = k is Kind.LevelUp or Kind.Pet };
+            Rules[k] = r = k == Kind.Queue ? new Rule { Chime = "", Flash = false } : new Rule { Discord = k is Kind.LevelUp or Kind.MasteryRank or Kind.Pet };
         return r;
     }
 }
@@ -72,11 +73,13 @@ public sealed class Watcher
         [Kind.Farming] = "Farming or ranching needs you (from Deckhand: can't pay automation or a repair, bank full at harvest, no compost)",
         [Kind.Queue] = "Course finishes its queue, skips a step or pauses (good for Discord while you're away)",
         [Kind.RareDrop] = "A rare drop comes in (from Logbook: at most once per 40 actions of what you're doing)",
+        [Kind.MasteryRank] = "A skill's Mastery Guild reaches a new rank",
     };
 
     readonly string _folder;
     readonly Action<string> _log;
     readonly Dictionary<string, int> _levels = new();
+    readonly Dictionary<string, string> _ranks = new();
     readonly HashSet<Kind> _active = new();     // conditions currently true (fire once until they clear)
     readonly System.Collections.Concurrent.ConcurrentQueue<string> _pets = new();
     HashSet<string> _seen = new();
@@ -113,6 +116,16 @@ public sealed class Watcher
             int lv = e.Components.Values.OfType<ExperienceComponent>().FirstOrDefault()?.Level ?? 0;
             if (_levels.TryGetValue(e.Id, out int was) && lv > was) Raise(Kind.LevelUp, $"{e.DisplayName} reached level {lv}", e.Id);
             _levels[e.Id] = lv;
+        }
+
+        // Mastery Guild ranks.
+        foreach (GameEntity e in game.Entities.GetAllObjects())
+        {
+            if (e.Components.Values.OfType<MasteryGuildComponent>().FirstOrDefault() is not { } guild) continue;
+            string rank = guild.CurrentRank?.Id ?? "";
+            if (_ranks.TryGetValue(e.Id, out string? had) && had != rank && rank.Length > 0)
+                Raise(Kind.MasteryRank, $"{e.DisplayName} Mastery Guild: {guild.CurrentRank!.DisplayName}", e.Id);
+            _ranks[e.Id] = rank;
         }
 
         ActionComponent? running = game.ActionManager.ActiveActions.FirstOrDefault();
@@ -247,6 +260,7 @@ public sealed class Watcher
     {
         _character = game.CharacterName;
         _levels.Clear();
+        _ranks.Clear();
         _active.Clear();
         _idleSince = -1;
         _seen = Read<HashSet<string>>(SeenFile) ?? new();
