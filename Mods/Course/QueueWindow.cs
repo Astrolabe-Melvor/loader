@@ -690,7 +690,7 @@ sealed partial class QueueWindow
             list.Add((Goal.MinorNodes, "it can unlock minor node"));
             list.Add((Goal.Knowledge, "it has this much knowledge"));
         }
-        list.Add((Goal.Times, Gear.IsCombat(game, a.Entity) ? "it is done (kills or runs)" : "it is done"));
+        list.Add((Goal.Times, IsDungeon(game, a) ? "this many runs are done" : Gear.IsCombat(game, a.Entity) ? "this many kills are done" : "it is done"));
         list.Add((Goal.Minutes, "time passes"));
         if (IsDungeon(game, a)) list.Add((Goal.UntilStops, "the dungeon run ends"));
         else if (Catalog.NeedsInput(game, a)) list.Add((Goal.UntilStops, "materials run out"));
@@ -734,7 +734,7 @@ sealed partial class QueueWindow
         bool courseTech = !sell && g == Goal.Technique && !_do.IsTech;
         _target.Visible = sell || g is Goal.BankCount or Goal.MoreItems or Goal.Level or Goal.MasteryRank || courseTech;
         _amount.Format = Kit.SpinText(g is Goal.Level or Goal.Technique or Goal.JournalLevel && !sell ? "level" : "",
-            sell ? "" : g switch { Goal.Minutes => "min", Goal.Times => _do.IsSlayer ? "tasks" : "times", Goal.Gold => "GP", Goal.Knowledge => "knowledge", _ => "" });
+            sell ? "" : g switch { Goal.Minutes => "min", Goal.Times => _do.IsSlayer ? "tasks" : a != null && game != null && IsDungeon(game, a) ? "runs" : "times", Goal.Gold => "GP", Goal.Knowledge => "knowledge", _ => "" });
         // "sell [item] keep [n]", "a skill reaches [skill] [level n]", "a technique reaches [technique] [level n]", "the bank holds [n] [item]"
         bool targetFirst = sell || g is Goal.Level or Goal.MasteryRank || courseTech;
         _goalRow.MoveChild(_target.Button, targetFirst ? 2 : 6);

@@ -142,8 +142,11 @@ public sealed class Step
     [JsonIgnore] public int Gathers { get; set; }
     /// <summary>The action to run: the step's own, or for "train a skill" the one picked for now.</summary>
     [JsonIgnore] public ActionRef Effective => IsBest || IsSlayer ? Resolved ?? Action : Action;
-    /// <summary>What the Times goal counts: finished tasks for a Slayer tasks step, else the skill's actions (kills in combat).</summary>
-    [JsonIgnore] public string CountKey => IsSlayer ? Slayer.DoneKey : Action.Entity;
+    /// <summary>A whole dungeon (its area is also its target), not one monster.</summary>
+    [JsonIgnore] public bool IsDungeon => Action.Area.Length > 0 && Action.Area == Action.Target;
+    /// <summary>What the Times goal counts: finished tasks for a Slayer tasks step, finished runs for a dungeon, else
+    /// the skill's actions (kills in combat).</summary>
+    [JsonIgnore] public string CountKey => IsSlayer ? Slayer.DoneKey : IsDungeon ? Queue.DungeonRunKey : Action.Entity;
 
     public string GoalText() => Goal switch
     {
@@ -155,6 +158,7 @@ public sealed class Step
         Goal.MoreItems => $"until {Amount:N0} more {ItemName}",
         Goal.Minutes => $"for {Queue.Minutes(Amount)}",
         Goal.Times when IsSlayer => $"{Amount:N0} task{(Amount == 1 ? "" : "s")} done",
+        Goal.Times when IsDungeon => $"{Amount:N0} run{(Amount == 1 ? "" : "s")}",
         Goal.Times => $"{Amount:N0} time{(Amount == 1 ? "" : "s")}",
         Goal.Gold => $"until you have {Amount:N0} GP",
         Goal.Technique => $"until {ItemName} reaches level {Amount}",
@@ -1113,13 +1117,16 @@ sealed class Queue
         return 0;
     }
 
+    /// <summary>The Times goal's count key for a finished dungeon run (kills inside a dungeon don't count).</summary>
+    public const string DungeonRunKey = "*dungeonruns";
+
     bool _countDirty;
     double _countSaveAt;
     double _wearAt;
 
-    /// <summary>One action done (a kill, a finished slayer task): counts for the Times goal of the step the queue is
-    /// on, when it is that step's kind of action. Not while paused, and not for a step waiting under a refill above
-    /// it. Raised by the game, also on the thread that catches up on time away.</summary>
+    /// <summary>One action done (a kill, a finished dungeon run, a finished slayer task): counts for the Times goal of
+    /// the step the queue is on, when it is that step's kind of action. Not while paused, and not for a step waiting
+    /// under a refill above it. Raised by the game, also on the thread that catches up on time away.</summary>
     void Counted(string key)
     {
         lock (_gate)
@@ -1161,7 +1168,11 @@ sealed class Queue
             // Combat does not report "action performed"; a kill is its action.
             var combat = game.Entities.GetAllObjects().OfType<GamesByMalcs.Melvor2.Entities.Combat.CombatEntity>().FirstOrDefault();
             if (combat != null)
+            {
                 combat.Enemy.Killed += (_, _) => Counted(combat.Id);
+                // A dungeon step counts its finished runs instead.
+                combat.Areas.DungeonCompleted += (_, _) => Counted(DungeonRunKey);
+            }
             // Finished slayer tasks, for "Slayer tasks: N tasks done".
             var tasks = Slayer.Component(game);
             if (tasks != null)
