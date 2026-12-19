@@ -179,6 +179,13 @@ public sealed class Step
         _ => "",
     };
 
+    /// <summary>A Times goal in the goal list: what it counts for a dungeon, a monster, or anything else.</summary>
+    public static string TimesGoalLabel(bool dungeon, bool combat) =>
+        dungeon ? "this many runs are done" : combat ? "this many kills are done" : "it is done";
+
+    /// <summary>The unit after a Times goal's amount: slayer tasks, dungeon runs, or times.</summary>
+    public static string TimesUnit(bool slayer, bool dungeon) => slayer ? "tasks" : dungeon ? "runs" : "times";
+
     public Step Copy() => new()
     {
         Action = Action, Goal = Goal, Amount = Amount, Skill = Skill, SkillName = SkillName, Item = Item, ItemName = ItemName, Opens = Opens, Group = Group, GroupName = GroupName, Gear = Gear, Weapon = Weapon, Stance = Stance, Belt = Belt, SellOutput = SellOutput, Funding = Funding, UseRewardMode = UseRewardMode,

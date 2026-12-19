@@ -51,18 +51,57 @@ static class ShareCode
         return Prefix + Convert.ToBase64String(Encoding.UTF8.GetBytes(root.ToJsonString()));
     }
 
-    /// <summary>Reads a code. Steps the game does not know are reported, not added.</summary>
+    /// <summary>A step as a code writes it, before its ids are looked up in the game: ids without their namespace,
+    /// "" for a field the code leaves out, and the default where "g", "n", "f", "sell" or "rm" is missing or unreadable.</summary>
+    public sealed record CodeStep(string Action, Goal Goal, int Amount, Funding Funding, bool SellOutput, bool UseRewardMode,
+        string Area, string Item, string Skill, string Group, string GroupName, string Opens, string OpensArea);
+
+    /// <summary>
+    /// Reads a code's text; needs no game. Problem says why when the whole code can't be read. A step that can't be read
+    /// (not an object, or a field of the wrong kind) is null, so the rest still load and it can be reported by number.
+    /// </summary>
+    public static (List<CodeStep?> Steps, string? Problem) Read(string code)
+    {
+        code = code.Trim();
+        int skip = code.StartsWith(Prefix) ? Prefix.Length : code.StartsWith(OldPrefix) ? OldPrefix.Length : -1;
+        if (skip < 0) return (new(), "That is not a Course code (they start with CRS1:).");
+
+        JsonNode? root;
+        try { root = JsonNode.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(code[skip..]))); }
+        catch { return (new(), "The code is damaged or incomplete."); }
+        if ((root as JsonObject)?["steps"] is not JsonArray list) return (new(), "The code has no steps.");
+
+        var steps = new List<CodeStep?>();
+        foreach (JsonNode? node in list)
+        {
+            try { steps.Add(node is JsonObject n ? ReadStep(n) : null); }
+            catch (Exception) { steps.Add(null); }
+        }
+        return (steps, null);
+
+        static CodeStep ReadStep(JsonObject n) => new(
+            Action: Str(n, "a"),
+            Goal: Enum.TryParse(Str(n, "g"), out Goal g) ? g : Goal.UntilStops,
+            Amount: Int(n, "n", 1),
+            Funding: Enum.TryParse(Str(n, "f"), out Funding f) && Enum.IsDefined(f) ? f : Funding.Bank,
+            SellOutput: Bool(n, "sell", true),
+            UseRewardMode: Bool(n, "rm", false),
+            Area: Str(n, "area"),
+            Item: Str(n, "i"),
+            Skill: Str(n, "s"),
+            Group: Str(n, "gp"),
+            GroupName: Str(n, "gn"),
+            Opens: Str(n, "o"),
+            OpensArea: Str(n, "oa"));
+    }
+
+    /// <summary>Reads a code and looks its ids up in the game. Steps the game does not know are reported, not added.</summary>
     public static (List<Step> Steps, List<string> Problems) Import(Game game, string code)
     {
         var steps = new List<Step>();
         var problems = new List<string>();
-        code = code.Trim();
-        int skip = code.StartsWith(Prefix) ? Prefix.Length : code.StartsWith(OldPrefix) ? OldPrefix.Length : -1;
-        if (skip < 0) { problems.Add("That is not a Course code (they start with CRS1:)."); return (steps, problems); }
-
-        JsonNode? root;
-        try { root = JsonNode.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(code[skip..]))); }
-        catch { problems.Add("The code is damaged or incomplete."); return (steps, problems); }
+        var (read, problem) = Read(code);
+        if (problem != null) { problems.Add(problem); return (steps, problems); }
 
         var skills = Catalog.Skills(game);
         var items = Catalog.Items(game);
@@ -71,45 +110,44 @@ static class ShareCode
         SkillChoice? Skill(string local) => skills.FirstOrDefault(s => Catalog.Local(s.Id) == local || s.Name == local);
 
         var groups = new Dictionary<string, string>();   // the code's group ids to new ones, so they never clash with yours
-        if ((root as JsonObject)?["steps"] is not JsonArray list) { problems.Add("The code has no steps."); return (steps, problems); }
-        for (int index = 0; index < list.Count; index++)
+        for (int index = 0; index < read.Count; index++)
         {
-            // One step that can't be read (a field of the wrong kind, say) is reported and the rest still load.
+            // One step that can't be read or looked up is reported and the rest still load.
             try
             {
-                if (list[index] is JsonObject obj) ReadStep(obj);
+                if (read[index] is CodeStep c) AddStep(c);
                 else problems.Add($"Step {index + 1} could not be read");
             }
             catch (Exception) { problems.Add($"Step {index + 1} could not be read"); }
         }
         return (steps, problems);
 
-        void ReadStep(JsonObject n)
+        void AddStep(CodeStep n)
         {
-            string a = Str(n, "a");
+            string a = n.Action;
             var step = new Step
             {
-                Goal = Enum.TryParse(Str(n, "g"), out Goal g) ? g : Goal.UntilStops,
-                Amount = Int(n, "n", 1),
-                Funding = Enum.TryParse(Str(n, "f"), out Funding f) && Enum.IsDefined(f) ? f : Funding.Bank,
-                SellOutput = Bool(n, "sell", true),
-                UseRewardMode = Bool(n, "rm", false),
+                Goal = n.Goal,
+                Amount = n.Amount,
+                Funding = n.Funding,
+                SellOutput = n.SellOutput,
+                UseRewardMode = n.UseRewardMode,
             };
-            if (Str(n, "gp") is { Length: > 0 } gp)
+            if (n.Group is { Length: > 0 } gp)
             {
                 if (!groups.TryGetValue(gp, out string? id)) groups[gp] = id = Guid.NewGuid().ToString("N")[..8];
                 step.Group = id;
-                step.GroupName = Str(n, "gn");
+                step.GroupName = n.GroupName;
             }
 
-            string itemLocal = Str(n, "i");
+            string itemLocal = n.Item;
             if (step.Goal == Goal.Observed)
             {
                 // "until you observe X": X is an Astrology observation, found on the action it opens ("o").
-                string o = Str(n, "o");
+                string o = n.Opens;
                 int oc = o.IndexOf(':');
                 SkillChoice? os = oc > 0 ? Skill(o[..oc]) : null;
-                string oarea = Str(n, "oa");
+                string oarea = n.OpensArea;
                 ActionChoice? opens = os?.Actions.FirstOrDefault(x => Catalog.Local(x.Ref.Target) == o[(oc + 1)..] && (oarea.Length == 0 || Catalog.Local(x.Ref.Area) == oarea));
                 var ev = opens == null ? null : Catalog.Groups(game, opens.Ref).SelectMany(grp => grp.Conditions)
                     .OfType<GamesByMalcs.Melvor2.Entities.Astrology.Statistics.AstrologyEventStatisticCondition>()
@@ -187,7 +225,7 @@ static class ShareCode
             }
             else
             {
-                string area = Str(n, "area");
+                string area = n.Area;
                 ActionChoice? act = skill.Actions.FirstOrDefault(x => Catalog.Local(x.Ref.Target) == target && (area.Length == 0 || Catalog.Local(x.Ref.Area) == area));
                 if (act == null) { problems.Add($"Unknown action {a}"); return; }
                 step.Action = act.Ref;
@@ -210,7 +248,7 @@ static class ShareCode
                 step.ItemName = con.Constellation.DisplayName.ToString();
             }
 
-            string skillLocal = Str(n, "s");
+            string skillLocal = n.Skill;
             if (step.Goal == Goal.Level)
             {
                 SkillChoice? lv = skillLocal.Length > 0 ? Skill(skillLocal) : skill;
