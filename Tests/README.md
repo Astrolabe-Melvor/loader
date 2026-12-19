@@ -28,6 +28,24 @@ The tests use real files in a temp folder, not mocks. For example,
 `GameDataFolderTests` lays out a game folder with `data_*` folders and checks
 which one the loader picks.
 
+## Course.Tests: Course's logic, built against the game
+
+```
+dotnet test Tests/Course.Tests
+```
+
+Needs the game and the loader installed: Course's code uses the game's types,
+so `Course.Tests.csproj` compiles Course's and the kit's source files against
+`GodotSharp.dll`, `GamesByMalcs.Melvor2.dll` and `MelvorModLoader.dll`, found
+the way the mod builds find them (`MI2_GAME_DIR`; `-p:LoaderOut=<folder>` for
+a loader build that is not installed). It does not reference `Course.csproj`,
+which builds into the game's `mods` folder.
+
+The game itself does not run. A `Game` can't be made outside it (its
+constructor calls into Godot), so the tests check plain values such as
+`Step`. A test that reaches Godot's native code crashes the test run instead
+of failing.
+
 ## Launching the game: manual checklist
 
 The rest of the loader (starting Godot, loading mods, the Mods menu) only runs
