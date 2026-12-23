@@ -2545,16 +2545,16 @@ sealed class Queue
             if (full == null) return false;
             wants.Add((local, full, perHour, rate.Uses.FirstOrDefault(u => u.Item == local)?.Start ?? 1));
         }
-        bool low = false;
+        bool low = false, running = Starter.IsRunning(game, act);
         foreach (var w in wants)
         {
             int have = BankCount(game, w.Full);
             if (!s.Reserve.TryGetValue(w.Full, out int keep)) s.Reserve[w.Full] = keep = have;   // what you had stays yours
-            if (have <= keep) low = true;
+            if (Ingredients.Short(have, keep, w.Start, running)) low = true;
         }
         if (!low) return false;
 
-        if (Starter.IsRunning(game, act)) Starter.Component(game, act)?.TryStop(true);
+        if (running) Starter.Component(game, act)?.TryStop(true);
         if (now - s.GatherWindowStart > 1800) { s.GatherWindowStart = now; s.Gathers = 0; }
         // Fastest XP may buy what no skill makes (Sushi Base); Most GP never spends GP on its own ingredients.
         var planner = new Planner(data, game, selfFunded: true, buy: !s.IsGold && State.SelfBuys);
