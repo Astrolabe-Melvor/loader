@@ -305,7 +305,7 @@ sealed partial class QueueWindow
         if (_codeSteps.Count == 0) return;
         int n = _codeSteps.Count;
         if (add) _queue.AddRange(_codeSteps.Select(s => s.Copy()));
-        else _queue.ReplaceSteps(_codeSteps);
+        else { _groups.Clear(); _queue.ReplaceSteps(_codeSteps); }
         Note(add ? $"Added {n} step{(n == 1 ? "" : "s")} to the end of your queue. Undo takes them off." : $"Your queue is now the code's {n} step{(n == 1 ? "" : "s")}. Undo brings yours back.");
         _codeEdit.Text = "";
         ReadCode();

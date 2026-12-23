@@ -386,8 +386,8 @@ sealed partial class QueueWindow
             _selected = _selectedGroup.Length > 0 ? _queue.GroupRows(_selectedGroup).FirstOrDefault(-1) : it?.GetMetadata(0).AsInt32() ?? -1;
             if (_where.Selected == 1) UpdateSummary();   // "after the selected step" moved
         };
-        // A group's arrow folds or opens it.
-        _table.ButtonClicked += (item, col, id, mouse) => { if (GroupOf(item) is { Length: > 0 } g) ToggleFold(g); };
+        // Group headings: left-click folds (or moves up when folded), right-click opens (or moves down when open).
+        _table.GuiInput += OnTableInput;
         _table.ItemEdited += () =>
         {
             TreeItem? it = _table.GetEdited();
@@ -399,12 +399,15 @@ sealed partial class QueueWindow
         _table.ItemActivated += () =>
         {
             TreeItem? it = _table.GetSelected();
-            if (GroupOf(it) is { Length: > 0 } g) { ToggleFold(g); return; }   // double-click a group: fold or open it
+            if (GroupOf(it).Length > 0) return;
             int i = it?.GetMetadata(0).AsInt32() ?? -1;
             if (i >= 0) Edit(i);
         };
         _table.AllowRmbSelect = true;
-        _table.ItemMouseSelected += (at, button) => { if (button == (long)MouseButton.Right) RowMenu(); };
+        _table.ItemMouseSelected += (at, button) =>
+        {
+            if (button == (long)MouseButton.Right && (_selectedGroup.Length == 0 || Input.IsKeyPressed(Key.Shift))) RowMenu();
+        };
         SetUpDragging();
         _win.Body.AddChild(_table);
 
@@ -2402,7 +2405,9 @@ sealed partial class QueueWindow
     // ---- groups ----
 
     string _selectedGroup = "";
-    readonly HashSet<string> _folded = new();
+    string _pressedGroup = "";
+    readonly GroupFold _groups = new();
+    QueueState? _groupsFor;
 
     HBoxContainer _groupNameRow = null!;
     Label _groupNameAsk = null!;
@@ -2439,26 +2444,69 @@ sealed partial class QueueWindow
 
     void ToggleFold(string g)
     {
-        if (!_folded.Remove(g)) _folded.Add(g);
+        _groups.Toggle(g);
         Rebuild();
     }
 
-    /// <summary>A group's heading row: its name, how far it is, and the arrow that folds it.</summary>
+    void OnTableInput(InputEvent e)
+    {
+        if (e is not InputEventMouseButton mb) return;
+        bool plain = !mb.ShiftPressed && !mb.CtrlPressed && !mb.AltPressed && !mb.MetaPressed;
+        if (mb.ButtonIndex == MouseButton.Left)
+        {
+            if (mb.Pressed)
+            {
+                _pressedGroup = plain ? GroupOf(_table.GetItemAtPosition(mb.Position)) : "";
+                return;
+            }
+            string pressed = _pressedGroup;
+            _pressedGroup = "";
+            if (pressed.Length > 0 && GroupOf(_table.GetItemAtPosition(mb.Position)) == pressed)
+                Callable.From(() => HandleGroupClick(pressed, left: true)).CallDeferred();
+            return;
+        }
+        if (mb.Pressed) _pressedGroup = "";
+        if (mb.ButtonIndex == MouseButton.Right && mb.Pressed && plain)
+        {
+            string g = GroupOf(_table.GetItemAtPosition(mb.Position));
+            if (g.Length == 0) return;
+            _table.AcceptEvent();
+            HandleGroupClick(g, left: false);
+        }
+    }
+
+    void HandleGroupClick(string g, bool left)
+    {
+        var rows = _queue.GroupRows(g);
+        if (rows.Count == 0) return;
+        var moved = left ? _groups.LeftClick(_queue, g) : _groups.RightClick(_queue, g);
+        if (moved.Count > 0)
+        {
+            AfterMove(moved, false);
+            return;
+        }
+        _selectedGroup = g;
+        _selected = rows[0];
+        if (_where.Selected == 1) UpdateSummary();
+        Rebuild();
+    }
+
+    /// <summary>A group's heading row: its name, how far it is, and the arrow that shows whether it is folded.</summary>
     void GroupRow(TreeItem row, string g, Game? game, HashSet<Step> current)
     {
         var steps = _queue.State.Steps.Where(x => x.Group == g).ToList();
-        bool folded = _folded.Contains(g);
+        bool folded = _groups.IsFolded(g);
         row.SetCellMode(0, TreeItem.TreeCellMode.String);
         row.SetEditable(0, false);
         row.SetText(0, "");
         row.SetMetadata(0, default(Variant));
         row.SetMetadata(1, g);
         Texture2D arrow = _table.GetThemeIcon(folded ? "arrow_collapsed" : "arrow", "Tree");
-        if (row.GetButtonCount(0) == 0) row.AddButton(0, arrow, 0, false, "Fold or show its steps (or double-click the line)");
+        if (row.GetButtonCount(0) == 0) row.AddButton(0, arrow, 0, false, "Left-click: fold, or move up when folded. Right-click: open, or move down when open.");
         else row.SetButton(0, 0, arrow);
         row.SetText(1, steps.FirstOrDefault()?.GroupName is { Length: > 0 } n ? n : "Steps added together");
         row.SetCustomColor(1, Kit.Parchment);
-        row.SetTooltipText(1, "Steps kept together, in order. Drag this line, or select it and use Up and Down, to move them all. Drag a step onto this line or among the steps to add it, or outside to take it out. Run from here inside them starts at the first. Right-click to rename or ungroup.");
+        row.SetTooltipText(1, "Steps kept together, in order (folded by default). Left-click to fold, or move the group up when already folded. Right-click to open, or move it down when already open. Drag this line to move them all, or drag a step onto it or outside to add or remove it. Shift+right-click (or right-click a step inside) to rename or ungroup.");
         int done = steps.Count(x => x.Done && !x.PassedOver);
         row.SetText(2, $"{steps.Count} step{(steps.Count == 1 ? "" : "s")}, {done} done");
         row.SetCustomColor(2, Kit.Dim);
@@ -2594,7 +2642,7 @@ sealed partial class QueueWindow
         if (grp.Length > 0)
         {
             _rowMenu.AddItem("Rename the group", 12);
-            _rowMenu.AddItem(_folded.Contains(grp) ? "Show the group's steps" : "Fold the group", 9);
+            _rowMenu.AddItem(_groups.IsFolded(grp) ? "Show the group's steps" : "Fold the group", 9);
             if (n == 1 && _selectedGroup.Length == 0) _rowMenu.AddItem("Take this step out of the group", 11);
             _rowMenu.AddItem("Ungroup (the steps move on their own again)", 8);
         }
@@ -2648,6 +2696,7 @@ sealed partial class QueueWindow
         _table.SetDragForwarding(
             Callable.From((Vector2 at) =>
             {
+                _pressedGroup = "";
                 TreeItem? item = _table.GetItemAtPosition(at);
                 if (item == null) return default(Variant);
                 string g = GroupOf(item);
@@ -2814,13 +2863,15 @@ sealed partial class QueueWindow
         if (_tab == 2 && _panels[2].Visible) RefreshCurrent();
 
         // Rows are updated in place (Kit.Rows), so the list keeps its scroll position while the queue runs.
-        // A group gets a heading row above its steps; folded, only the heading shows.
+        // A group gets a heading row above its steps; groups start folded, showing only the heading.
+        if (!ReferenceEquals(_groupsFor, st)) { _groupsFor = st; _groups.Clear(); }
+        else _groups.Prune(st.Steps);
         var shown = new List<(int Step, string Group)>();
         for (int i = 0; i < st.Steps.Count; i++)
         {
             string g = st.Steps[i].Group;
             if (g.Length > 0 && (i == 0 || st.Steps[i - 1].Group != g)) shown.Add((-1, g));
-            if (g.Length == 0 || !_folded.Contains(g)) shown.Add((i, ""));
+            if (g.Length == 0 || !_groups.IsFolded(g)) shown.Add((i, ""));
         }
         if (_selectedGroup.Length > 0 && !st.Steps.Any(x => x.Group == _selectedGroup)) _selectedGroup = "";
         TreeItem[] rows = Kit.Rows(_table, Math.Max(1, shown.Count));
