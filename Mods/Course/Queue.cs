@@ -10,6 +10,7 @@ using GamesByMalcs.Melvor2.Components.Actions;
 using GamesByMalcs.Melvor2.Components.Experience;
 using GamesByMalcs.Melvor2.Data.Items;
 using GamesByMalcs.Melvor2.Entities;
+using GamesByMalcs.Melvor2.Entities.Herblore;
 using GamesByMalcs.Melvor2.EventBus;
 using MelvorModLoader;
 using Astrolabe.UI;
@@ -2552,11 +2553,12 @@ sealed class Queue
             wants.Add((local, full, perHour, rate.Uses.FirstOrDefault(u => u.Item == local)?.Start ?? 1));
         }
         bool low = false, self = s.Funding == Funding.Self, running = Starter.IsRunning(game, act);
+        bool underway = Ingredients.Underway(running, (Starter.Component(game, act) as HerbloreActionComponent)?.CreatingRecipe?.State);
         foreach (var w in wants)
         {
             int have = BankCount(game, w.Full), keep = 0;
             if (self && !s.Reserve.TryGetValue(w.Full, out keep)) s.Reserve[w.Full] = keep = have;   // what you had stays yours
-            if (Ingredients.Short(have, keep, w.Start, running)) low = true;
+            if (Ingredients.Short(have, keep, w.Start, underway)) low = true;
         }
         if (!low) return false;
 

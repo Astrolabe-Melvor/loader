@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using GamesByMalcs.Melvor2.Entities.Herblore;
 using Xunit;
 using Input = Astrolabe.Course.Ingredients.Input;
 
@@ -18,9 +19,9 @@ namespace Astrolabe.Course.Tests
         [InlineData(5, 0, false)]
         [InlineData(13, 10, true)]   // self-funded: 10 of the 13 are kept aside
         [InlineData(15, 10, false)]
-        public void An_action_that_is_not_running_is_short_below_a_whole_recipe(int have, int keep, bool isShort)
+        public void An_action_that_is_not_underway_is_short_below_a_whole_recipe(int have, int keep, bool isShort)
         {
-            Assert.Equal(isShort, Ingredients.Short(have, keep, start: 5, running: false));
+            Assert.Equal(isShort, Ingredients.Short(have, keep, start: 5, underway: false));
         }
 
         [Theory]
@@ -28,9 +29,27 @@ namespace Astrolabe.Course.Tests
         [InlineData(0, 0, true)]
         [InlineData(11, 10, false)]
         [InlineData(10, 10, true)]
-        public void A_running_action_is_short_once_nothing_is_left(int have, int keep, bool isShort)
+        public void An_action_underway_is_short_once_nothing_is_left(int have, int keep, bool isShort)
         {
-            Assert.Equal(isShort, Ingredients.Short(have, keep, start: 10, running: true));
+            Assert.Equal(isShort, Ingredients.Short(have, keep, start: 10, underway: true));
+        }
+
+        [Theory]
+        [InlineData(HerbloreRecipeState.Preparing, false)]   // the batch before is bottled, and this one not yet brewed
+        [InlineData(HerbloreRecipeState.Heating, true)]
+        [InlineData(HerbloreRecipeState.Stirring, true)]
+        [InlineData(HerbloreRecipeState.Bottling, true)]
+        public void A_running_herblore_batch_is_underway_once_it_is_brewing(HerbloreRecipeState state, bool underway)
+        {
+            Assert.Equal(underway, Ingredients.Underway(running: true, state));
+        }
+
+        [Fact]
+        public void Any_other_action_is_underway_while_it_runs()
+        {
+            Assert.True(Ingredients.Underway(running: true, batch: null));
+            Assert.False(Ingredients.Underway(running: false, batch: null));
+            Assert.False(Ingredients.Underway(running: false, HerbloreRecipeState.Bottling));
         }
 
         // An hour makes 1,000 worth from 100 ore, which sells at 2 and takes 0.01 hours each to gather.

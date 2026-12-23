@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using GamesByMalcs.Melvor2.Entities.Herblore;
 
 namespace Astrolabe.Course;
 
@@ -16,11 +17,19 @@ static class Ingredients
 
     /// <summary>
     /// The step needs more of an ingredient: too few for the next action to start, counting only what is above
-    /// <paramref name="keep"/>. A running action goes on until nothing is left, as a Herblore batch uses its herbs one
-    /// bottle at a time and stopping it throws the brewing away.
+    /// <paramref name="keep"/>. An action underway goes on until nothing is left, as a Herblore batch uses its herbs
+    /// one bottle at a time and stopping it throws the brewing away.
     /// </summary>
     /// <param name="start">What one action needs in the bank to start.</param>
-    public static bool Short(int have, int keep, int start, bool running) => have - keep < (running ? 1 : start);
+    public static bool Short(int have, int keep, int start, bool underway) => have - keep < (underway ? 1 : start);
+
+    /// <summary>
+    /// Stopping the action now would waste what it has done. The game goes from one Herblore batch straight into the
+    /// next while there is enough for one bottle, so a batch still preparing counts as not started: that is the time to
+    /// stop when there is too little for all of its bottles.
+    /// </summary>
+    /// <param name="batch">Where the Herblore batch is; null for any other action.</param>
+    public static bool Underway(bool running, HerbloreRecipeState? batch) => running && batch != HerbloreRecipeState.Preparing;
 
     /// <summary>One ingredient of an action.</summary>
     /// <param name="PerHour">How many an hour of the action uses.</param>
