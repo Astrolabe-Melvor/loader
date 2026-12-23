@@ -31,7 +31,7 @@ sealed partial class QueueWindow
     MasteryPanel _mastery = null!;
     readonly BeltEditor _beltEditor;
     readonly OptionButton _belt;
-    readonly HBoxContainer _beltRow, _goldRow, _fundRow, _rewardRow;
+    readonly HBoxContainer _beltRow, _goldRow, _fundRow, _rewardRow, _masterRow;
     readonly CheckBox _sellOut, _reward;
     readonly OptionButton _funding;
     int _tab;
@@ -165,6 +165,10 @@ sealed partial class QueueWindow
         copyNow.TooltipText = "Fill in the action your character is doing right now";
         HBoxContainer doRow = Kit.Row(Field("Do"), _do.SkillBox, _do.ActionPick.Button, copyNow);
         addBox.AddChild(doRow);
+        _do.MasterBox.TooltipText = "Whose slayer tasks to fight. With a master picked, the step fights and counts only that master's tasks, and waits while the current one can't be fought.";
+        _do.MasterBox.ItemSelected += _ => RefreshCombat();
+        _masterRow = Kit.Row(Field("Master"), _do.MasterBox);
+        addBox.AddChild(_masterRow);
 
         _untilLabel = Field("Until");
         _goal = new OptionButton { CustomMinimumSize = new Vector2(230, 0) };
@@ -512,7 +516,7 @@ sealed partial class QueueWindow
                 new TourStep("Masters", "Every slayer master's current task, kills so far, and what extending or rerolling costs. Click a master to work with their task.", () => _slayer.Table, () => Tab(6)),
                 new TourStep("The picked master", "Extend or reroll the task now, fight it outside the queue, have Course extend this master's tasks by rule, or switch the game's own Auto Slayer.", () => _slayer.Buttons, () => Tab(6)),
                 new TourStep("Rules", "What a [b]Slayer tasks[/b] step does by itself: never spend coins below the reserve, always reroll monsters you list, reroll tasks in areas you can't enter, and (if you tick it) follow these rules even outside a Slayer tasks step.", () => _slayer.Rules, () => Tab(6)),
-                new TourStep("Slayer tasks step", "On Add a step pick Combat, then Slayer tasks. It fights the highest master's task it can, moves to the next when one is done, and stops after the number of tasks you set. With the gauntlet option on (Options, Gear and combat) it wears your slayer gauntlet.", null, () => Tab(6)),
+                new TourStep("Slayer tasks step", "On Add a step pick Combat, then Slayer tasks. It fights the highest master's task it can, moves to the next when one is done, and stops after the number of tasks you set. Pick one under [b]Master[/b] to fight only that master's tasks. With the gauntlet option on (Options, Gear and combat) it wears your slayer gauntlet.", null, () => Tab(6)),
             }),
             ("History", new[]
             {
@@ -914,6 +918,7 @@ sealed partial class QueueWindow
         _foodRow.Visible = combat;
         bool belted = !sell && !combat && game != null && a != null && !_do.IsBest && Belts.HasToolbelt(game, a.Entity);
         _beltRow.Visible = belted;
+        _masterRow.Visible = _do.IsSlayer;
         _goldRow.Visible = !sell && _do.IsGold;
         _fundRow.Visible = !sell && _do.IsBest && !_do.IsTech;
         _rewardRow.Visible = false;
@@ -2440,9 +2445,12 @@ sealed partial class QueueWindow
     {
         ActionRef? a = _do.Selected;
         _combatNote.TooltipText = "";
-        if (a?.Target == Slayer.Target)
+        if (_do.IsSlayer)
         {
-            _combatNote.Text = Slayer.Summary(game) + " The step fights the highest master's task it can, moves on when one is done, and follows the Slayer tab's reroll and extend rules. Weapon and stance are picked per monster.";
+            string master = _do.SlayerMaster;
+            _combatNote.Text = Slayer.Summary(game, master) + (master.Length == 0
+                ? " The step fights the highest master's task it can, moves on when one is done,"
+                : " The step fights only this master's tasks, one after another, waits while the current one can't be fought,") + " and follows the Slayer tab's reroll and extend rules. Weapon and stance are picked per monster.";
             return;
         }
         var enemies = a == null ? new List<GamesByMalcs.Melvor2.Entities.Combat.Enemy>() : CombatSetup.Enemies(game, a);
@@ -3472,6 +3480,8 @@ sealed class ActionPicker
 
     public OptionButton SkillBox { get; } = new() { CustomMinimumSize = new Vector2(170, 0) };
     public SearchPicker ActionPick { get; } = new(240) { Placeholder = "Choose an action" };
+    /// <summary>Slayer tasks: whose tasks to fight. The first entry is the highest master's you can.</summary>
+    public OptionButton MasterBox { get; } = new() { CustomMinimumSize = new Vector2(240, 0) };
     public event Action? Changed;
 
     public ActionPicker(bool allowNone = false, bool allowSell = false, bool allowBest = false)
@@ -3480,7 +3490,7 @@ sealed class ActionPicker
         _allowSell = allowSell;
         _allowBest = allowBest;
         SkillBox.ItemSelected += _ => { FillActions(); Changed?.Invoke(); };
-        ActionPick.Picked += _ => Changed?.Invoke();
+        ActionPick.Picked += _ => { FillMasters(SlayerMaster); Changed?.Invoke(); };
     }
 
     string? SkillId => SkillBox.Selected >= 0 && SkillBox.Selected < _skillIds.Count ? _skillIds[SkillBox.Selected] : null;
@@ -3499,6 +3509,8 @@ sealed class ActionPicker
     public bool IsGold => IsAny || ActionPick.SelectedId == Starter.GoldTarget;
     public bool IsAny => SkillId == AnyId;
     public bool IsSlayer => ActionPick.SelectedId == Slayer.Target;
+    /// <summary>The master picked for a Slayer tasks step, "" for the highest available.</summary>
+    public string SlayerMaster => IsSlayer && MasterBox.Selected > 0 ? MasterBox.GetItemMetadata(MasterBox.Selected).AsString() : "";
     public bool IsEmpty => _skills.Count == 0;
 
     public ActionChoice? SelectedChoice => Skill?.Actions.FirstOrDefault(a => Key(a.Ref) == ActionPick.SelectedId);
@@ -3514,10 +3526,14 @@ sealed class ActionPicker
             if (SelectedTech is { } tech) return Finesse.TechRef(s.Id, tech);
             if (IsMastery) return new ActionRef { Entity = s.Id, Target = Mastery.Target, Label = $"{s.Name}: Mastery Guild tasks" };
             if (IsBest) return new ActionRef { Entity = s.Id, Target = Starter.BestTarget, Label = $"Train {s.Name}" };
+            if (SlayerMaster is { Length: > 0 } master) return Slayer.MasterRef(s.Id, master, MasterName(master));
             if (IsSlayer) return new ActionRef { Entity = s.Id, Target = Slayer.Target, Label = "Slayer tasks" };
             return SelectedChoice?.Ref;
         }
     }
+
+    static string MasterName(string id) =>
+        (KitGame.Current is { } g ? Slayer.Master(g, id)?.DisplayName.ToString() : null) ?? Catalog.Local(id);
 
     static string Key(ActionRef r) => r.Area.Length > 0 && r.Area != r.Target ? r.Target + "@" + r.Area : r.Target;
 
@@ -3544,7 +3560,29 @@ sealed class ActionPicker
         int kept = keep != null ? _skillIds.IndexOf(keep) : -1;
         if (kept >= 0) SkillBox.Select(kept);
         else if (SkillBox.ItemCount > first) SkillBox.Select(first);
+        FillMasters("");
         FillActions();
+    }
+
+    /// <summary>Fills the Master list: the highest available, then each master you have unlocked.</summary>
+    /// <param name="select">The master to select, "" for the highest available. Listed also when you haven't unlocked it
+    /// (a step from someone's code), so editing the step keeps it.</param>
+    void FillMasters(string select)
+    {
+        MasterBox.Clear();
+        MasterBox.AddItem("Highest available");
+        MasterBox.Select(0);
+        if (KitGame.Current is not { } game) return;
+        foreach (SlayerTask t in Slayer.Tasks(game)) Add(t.MasterId, t.MasterName);
+        if (select.Length > 0 && MasterBox.Selected == 0) Add(select, $"{MasterName(select)} (not unlocked)");
+
+        void Add(string id, string name)
+        {
+            MasterBox.AddItem(name);
+            int at = MasterBox.ItemCount - 1;
+            MasterBox.SetItemMetadata(at, id);
+            if (id == select) MasterBox.Select(at);
+        }
     }
 
     void FillActions()
@@ -3592,7 +3630,9 @@ sealed class ActionPicker
         if (si < 0) return;
         SkillBox.Select(si);
         FillActions();
-        ActionPick.Select(r.Target is Starter.BestTarget or Starter.GoldTarget or Slayer.Target or Mastery.Target || r.Target.StartsWith(Finesse.TechPrefix) ? r.Target : Key(r));
+        string master = Slayer.MasterOf(r.Target);
+        FillMasters(master);
+        ActionPick.Select(master.Length > 0 ? Slayer.Target : r.Target is Starter.BestTarget or Starter.GoldTarget or Slayer.Target or Mastery.Target || r.Target.StartsWith(Finesse.TechPrefix) ? r.Target : Key(r));
     }
 
     public void UseCurrent()
