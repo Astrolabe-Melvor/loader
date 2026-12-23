@@ -36,9 +36,19 @@ static class Catalog
     static List<(string Id, string Name)>? s_items;
     static Game? s_for;
 
+    /// <summary>Forgets what was kept for another game: each opened character has skill and item objects of its own.</summary>
+    static void KeepFor(Game game)
+    {
+        if (s_for == game) return;
+        s_for = game;
+        s_skills = null;
+        s_items = null;
+        s_outputs.Clear();
+    }
+
     public static List<SkillChoice> Skills(Game game)
     {
-        if (s_for != game) { s_for = game; s_skills = null; s_items = null; }
+        KeepFor(game);
         return s_skills ??= BuildSkills(game);
     }
 
@@ -306,6 +316,7 @@ static class Catalog
     /// <summary>Every item an action can give: products, random and rare drops, monster and dungeon loot. Main product first.</summary>
     public static List<Item> Outputs(Game game, ActionRef r)
     {
+        KeepFor(game);
         string key = r.Entity + "|" + r.Target + "|" + r.Area;
         if (s_outputs.TryGetValue(key, out var hit)) return hit;
         var found = new List<Item>();
