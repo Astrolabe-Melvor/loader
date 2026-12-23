@@ -75,7 +75,7 @@ static class KitGame
 
     /// <summary>Takes a game screen just added to the scene tree, so <see cref="Current"/> is its game at once: the
     /// search below may be half a second away, and catching up on time away can be over by then.</summary>
-    public static void Shown(GameView view) => s_view = view;
+    public static void SetView(GameView view) => s_view = view;
 
     /// <summary>The in-game screen, or null on the main menu.</summary>
     public static GameView? View()

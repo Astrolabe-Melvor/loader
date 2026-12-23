@@ -79,7 +79,8 @@ sealed class RecipeRate
     /// <summary>The rate of a recipe the game holds (ActiveArtisanRecipe, ActiveCookingRecipe, ActiveHerbloreRecipe,
     /// ActiveFiremakingRecipe, WoodcuttingTree, MiningRock, ActiveFishingRecipe, ActiveThievingRecipe,
     /// ActiveAgilityCoursePath or an agility course's selected path, ActiveHuntingAnimal, ActiveAstrologyConstellation),
-    /// or null for any other kind or broken stats. Main thread only.</summary>
+    /// or null for any other kind or broken stats. Call it from the thread the game runs on: the main one, or its worker
+    /// while it catches up on time away.</summary>
     public static RecipeRate? Of(object? active)
     {
         RecipeRate? r = active switch

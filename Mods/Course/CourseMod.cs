@@ -64,7 +64,7 @@ public sealed class CourseMod : IMod
         ctx.Tree.NodeAdded += node =>
         {
             if (node is not GamesByMalcs.Melvor2.GameMenus.GameView view) return;
-            KitGame.Shown(view);
+            KitGame.SetView(view);
             try { if (KitGame.Of(view) is GamesByMalcs.Melvor2.Game g) _queue?.Attach(g); }
             catch (Exception e) { ctx.Log("Couldn't get ready for time away: " + e.Message); }
         };
