@@ -2236,7 +2236,7 @@ sealed class Queue
     }
 
     // One step's turn. Returns true when something visible changed.
-    bool Run(Game game, Step s, double now)
+    internal bool Run(Game game, Step s, double now)
     {
         int index = State.Steps.IndexOf(s);
         string StartIt(ActionRef r)
@@ -2323,6 +2323,10 @@ sealed class Queue
 
         if (!s.Begun && Met(game, s) != null)
             return Done(s, $"{s.Action.Label}: goal already met", "already met");
+
+        // Slayer tasks: a met goal ends the step before the next task is looked at, which may be one it can't fight and
+        // would wait for (or pay to reroll).
+        if (s.Begun && s.IsSlayer && Met(game, s) is { } reached) return Done(s, $"{Label(s)}: done ({reached.Text(s)})", "done");
 
         bool switched = false;
         // Slayer tasks: every few seconds apply the reroll/extend rules and fight the top task (a finished task moves on).
