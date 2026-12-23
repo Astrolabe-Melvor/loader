@@ -160,8 +160,10 @@ public sealed class Step
     [JsonIgnore] public bool IsShop => Action.Entity == ShopSource.Entity;
     /// <summary>Done from the bank or the shop in a moment (sell, open, bury, buy), not an action that runs.</summary>
     [JsonIgnore] public bool IsErrand => IsSell || IsOpen || IsBury || IsShop;
-    /// <summary>Fight slayer tasks, master after master (Action.Entity is the combat skill).</summary>
-    [JsonIgnore] public bool IsSlayer => Action.Target == Slayer.Target;
+    /// <summary>Fight slayer tasks, master after master or one master's (Action.Entity is the combat skill).</summary>
+    [JsonIgnore] public bool IsSlayer => Action.Target == Slayer.Target || SlayerMaster.Length > 0;
+    /// <summary>A Slayer tasks step for one master: the master's id, else "".</summary>
+    [JsonIgnore] public string SlayerMaster => Slayer.MasterOf(Action.Target);
     [JsonIgnore] public bool IsBest => Action.Target == Starter.BestTarget || Action.Target == Starter.GoldTarget || IsTech || IsMastery;
     /// <summary>Works on the skill's Mastery Guild tasks, quickest points first (Resolved is the action for the task it's on).</summary>
     [JsonIgnore] public bool IsMastery => Action.Target == Mastery.Target;
@@ -190,9 +192,9 @@ public sealed class Step
     /// <summary>A whole dungeon (its area is also its target), not one monster. Only combat sets an area that can match
     /// its target (an agility path's id is never its course's).</summary>
     [JsonIgnore] public bool IsDungeon => Action.Area.Length > 0 && Action.Area == Action.Target;
-    /// <summary>What the Times goal counts: finished tasks for a Slayer tasks step, finished runs of this dungeon for a
-    /// dungeon, else the skill's actions (kills in combat).</summary>
-    [JsonIgnore] public string CountKey => IsSlayer ? Slayer.DoneKey : IsDungeon ? Queue.DungeonRunKey + Action.Area : Action.Entity;
+    /// <summary>What the Times goal counts: finished tasks for a Slayer tasks step (only its master's when it
+    /// has one), finished runs of this dungeon for a dungeon, else the skill's actions (kills in combat).</summary>
+    [JsonIgnore] public string CountKey => SlayerMaster.Length > 0 ? Slayer.MasterDoneKey(SlayerMaster) : IsSlayer ? Slayer.DoneKey : IsDungeon ? Queue.DungeonRunKey + Action.Area : Action.Entity;
 
     /// <summary>What ends the step, in words; several goals joined with "or".</summary>
     public string GoalText() =>
@@ -1520,10 +1522,10 @@ sealed class Queue
                 // without it.
                 combat.Areas.DungeonCompleted += (_, run) => { Counted(DungeonRunKey + run.Dungeon.Id); DungeonRunEnded(run.Dungeon.Id); };
             }
-            // Finished slayer tasks, for "Slayer tasks: N tasks done".
+            // Finished slayer tasks, for "Slayer tasks: N tasks done": any master's, and the master's own.
             var tasks = Slayer.Component(game);
             if (tasks != null)
-                tasks.TaskCompleted += (_, _) => Counted(Slayer.DoneKey);
+                tasks.TaskCompleted += (_, e) => { Counted(Slayer.DoneKey); Counted(Slayer.MasterDoneKey(e.Master.Id)); };
         }
         catch (Exception ex) { _log("Times goal unavailable: " + ex.Message); }
     }
@@ -2329,10 +2331,11 @@ sealed class Queue
             s.BestCheckAt = now + 3;
             string did = Slayer.ApplyRules(game, State);
             if (did.Length > 0) Note("Slayer: " + did);
-            ActionRef? top = Slayer.Pick(game, State, s.FailedUntil, now);
+            List<SlayerTask> tasks = Slayer.Tasks(game);
+            ActionRef? top = Slayer.Pick(tasks, s.SlayerMaster, State.SlayerSkip, s.FailedUntil, now);
             if (top != null && (s.Resolved == null || s.Resolved.Target != top.Target || s.Resolved.Area != top.Area))
             {
-                if (s.Resolved != null) Note($"Slayer tasks: next, {top.Label}");
+                if (s.Resolved != null) Note($"{s.Action.Label}: next, {top.Label}");
                 s.Resolved = top;
                 switched = true;
                 if (s.Begun) { s.Waiting = true; s.RetryAt = 0; }
@@ -2342,7 +2345,10 @@ sealed class Queue
                 if (s.Resolved != null) Starter.Component(game, s.Resolved)?.TryStop(true);
                 s.Resolved = null;
                 s.Waiting = true;
-                s.State = "waiting: no slayer task you can fight (locked areas or monsters you skip)";
+                string state = "waiting: " + (s.SlayerMaster.Length == 0 ? "no slayer task you can fight (locked areas or monsters you skip)"
+                    : Slayer.WhyWaiting(tasks, s.SlayerMaster, Slayer.Master(game, s.SlayerMaster)?.DisplayName.ToString() ?? Catalog.Local(s.SlayerMaster), State.SlayerSkip));
+                switched |= s.State != state;
+                s.State = state;
             }
         }
 
@@ -2491,13 +2497,14 @@ sealed class Queue
             string why = StartIt(act);
             if (why.Length > 0)
             {
+                if (s.SlayerMaster.Length > 0) return WaitForMaster(s, why, now);
                 if (s.IsSlayer)
                 {
                     // That task can't be fought now; try another master's task for a couple of minutes.
                     s.FailedUntil[act.Target] = now + 120;
                     s.Resolved = null;
                     s.BestCheckAt = 0;
-                    if (Slayer.Pick(game, State, s.FailedUntil, now) != null) return true;
+                    if (Slayer.Pick(Slayer.Tasks(game), "", State.SlayerSkip, s.FailedUntil, now) != null) return true;
                 }
                 if (s.IsBest)
                 {
@@ -2570,6 +2577,7 @@ sealed class Queue
             if (shut.Length > 0)
             {
                 Starter.Component(game, act)?.TryStop(true);
+                if (s.SlayerMaster.Length > 0) return WaitForMaster(s, shut, now);
                 return Skip(s, $"{Label(s)}: stopped, {shut}");
             }
         }
@@ -3040,6 +3048,17 @@ sealed class Queue
         s.Done = true;
         s.Waiting = false;
         s.State = "passed by: condition not met";
+        return true;
+    }
+
+    /// <summary>A Slayer tasks step for one master whose task can't be fought now: it has no other to turn to, so it
+    /// waits, however long, and tries again (its task may be rerolled meanwhile).</summary>
+    static bool WaitForMaster(Step s, string why, double now)
+    {
+        s.Tries++;
+        s.Waiting = true;
+        s.State = "waiting: " + (why.StartsWith("locked: ") ? why[8..] : why);
+        s.RetryAt = now + RetryWait;
         return true;
     }
 
