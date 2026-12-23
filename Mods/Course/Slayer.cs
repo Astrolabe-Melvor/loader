@@ -28,9 +28,23 @@ static class Slayer
     public const string Target = "*slayer";
     /// <summary>Counter key for finished tasks (the Times goal of a Slayer tasks step).</summary>
     public const string DoneKey = "*slayertasks";
+    /// <summary>Target of a "Slayer tasks" step for one master: "*slayer:" and the master's id.</summary>
+    public const string MasterPrefix = "*slayer:";
+
+    /// <summary>The master a step's target names, "" for every master (or no Slayer tasks step at all).</summary>
+    public static string MasterOf(string target) => target.StartsWith(MasterPrefix) ? target[MasterPrefix.Length..] : "";
+
+    /// <summary>Counter key for one master's finished tasks.</summary>
+    public static string MasterDoneKey(string masterId) => DoneKey + ":" + masterId;
+
+    public static ActionRef MasterRef(string skillId, string masterId, string masterName) =>
+        new() { Entity = skillId, Target = MasterPrefix + masterId, Label = $"Slayer tasks: {masterName}" };
 
     public static SlayerTasksComponent? Component(Game game) =>
         game.Entities.GetAllObjects().SelectMany(e => e.Components.Values).OfType<SlayerTasksComponent>().FirstOrDefault();
+
+    /// <summary>A master by id, unlocked or not (null: not in this game).</summary>
+    public static SlayerMaster? Master(Game game, string id) => Component(game)?.ActiveMasters.Keys.FirstOrDefault(m => m.Id == id);
 
     public static long Have(Game game, Currency c) => ShopSource.Shop(game)?.Wallet.GetQuantity(c) ?? 0;
 
@@ -75,10 +89,10 @@ static class Slayer
 
     public static string CostText(CurrencyQuantity c) => $"{c.Quantity:N0} {CurrencyName(c.Currency)}";
 
-    /// <summary>"Galan: Harpy 24 / 175" for each task, for notes.</summary>
-    public static string Summary(Game game)
+    /// <summary>"Galan: Harpy 24 / 175" for each task (or one master's), for notes.</summary>
+    public static string Summary(Game game, string master = "")
     {
-        var t = Tasks(game).Where(x => x.Enemy != null).ToList();
+        var t = Tasks(game).Where(x => x.Enemy != null && (master.Length == 0 || x.MasterId == master)).ToList();
         return t.Count == 0 ? "No slayer tasks right now." : "Your tasks: " + string.Join("; ", t.Select(x => $"{x.MasterName}: {x.EnemyName} {x.Done:N0} / {x.Length:N0}{(x.Locked ? " (area locked)" : "")}")) + ".";
     }
 
@@ -133,11 +147,20 @@ static class Slayer
         return string.Join("; ", said);
     }
 
-    /// <summary>The task to fight now: highest master first, skipping locked areas, monsters you skip and ones that
-    /// just failed to start.</summary>
-    public static ActionRef? Pick(Game game, QueueState state, Dictionary<string, double> failedUntil, double now) =>
-        Tasks(game).AsEnumerable().Reverse()
-            .Where(t => t.Fight != null && !t.Locked && t.Enemy != null && !state.SlayerSkip.Contains(t.Enemy.Id))
+    /// <summary>The task to fight now: highest master first, or only <paramref name="master"/>'s when it isn't "",
+    /// skipping locked areas, monsters you skip and ones that just failed to start.</summary>
+    /// <param name="tasks">Lowest master first, as <see cref="Tasks"/> gives them.</param>
+    public static ActionRef? Pick(IEnumerable<SlayerTask> tasks, string master, ISet<string> skip, Dictionary<string, double> failedUntil, double now) =>
+        tasks.Reverse()
+            .Where(t => (master.Length == 0 || t.MasterId == master) && t.Fight != null && !t.Locked && !skip.Contains(t.Fight.Target))
             .Select(t => t.Fight!)
             .FirstOrDefault(f => !failedUntil.TryGetValue(f.Target, out double until) || now >= until);
+
+    /// <summary>Why a step for one master has no task to fight, for its State.</summary>
+    public static string WhyWaiting(IEnumerable<SlayerTask> tasks, string master, string masterName, ISet<string> skip) =>
+        tasks.FirstOrDefault(t => t.MasterId == master) is not { } task ? $"{masterName} isn't unlocked yet"
+        : task.Fight == null ? $"{masterName} has no task you can fight right now"
+        : skip.Contains(task.Fight.Target) ? $"{masterName}'s task, {task.EnemyName}, is on your always reroll list"
+        : task.Locked ? $"{masterName}'s task, {task.EnemyName}, is in an area you can't enter yet ({task.AreaName})"
+        : $"{masterName}'s task, {task.EnemyName}, can't be fought right now";
 }

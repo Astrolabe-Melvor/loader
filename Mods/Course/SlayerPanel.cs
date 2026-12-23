@@ -101,7 +101,7 @@ sealed class SlayerPanel
         box.AddChild(indent);
         Rules = indent;
 
-        _note = Kit.Label("A [i]Slayer tasks[/i] step (Add a step, then Combat, then Slayer tasks) fights the highest master's task you can fight, moves to the next task when one is done, and follows these rules. It does its own switching, so the game's Auto Slayer can stay on or off.", null, 12, "Dim");
+        _note = Kit.Label("A [i]Slayer tasks[/i] step (Add a step, then Combat, then Slayer tasks) fights the highest master's task you can fight, moves to the next task when one is done, and follows these rules. Pick one under Master to fight only that master's tasks. It does its own switching, so the game's Auto Slayer can stay on or off.", null, 12, "Dim");
         _note.Text = _note.Text.Replace("[i]", "").Replace("[/i]", "");
         _note.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _note.CustomMinimumSize = new Vector2(860, 0);

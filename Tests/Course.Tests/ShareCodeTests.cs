@@ -102,6 +102,40 @@ namespace Astrolabe.Course.Tests
         }
 
         [Fact]
+        public void Slayer_tasks_read_back_and_load_in_any_Course()
+        {
+            Step tasks = Make("melvor2:Attack", Slayer.Target, Goal.Times, 5);
+
+            Assert.Equal(Plain with { Action = "Attack:*slayer", Goal = Goal.Times, Amount = 5 }, RoundTrip(tasks));
+            Assert.StartsWith("CRS1:", ShareCode.Export(new QueueState { Steps = new List<Step> { tasks } }));
+            Assert.Equal("", ShareCode.Needs(new[] { tasks }));
+        }
+
+        [Fact]
+        public void Slayer_tasks_for_one_master_read_back_with_the_master()
+        {
+            Step galan = Make("melvor2:Attack", Slayer.MasterPrefix + "melvor2:Galan", Goal.Times, 5);
+
+            // The whole target, not a plain "*slayer" with the master beside it: Course 0.17.0 would drop the master and
+            // fight the highest one's task.
+            Assert.Equal(Plain with { Action = "Attack:*slayer:melvor2:Galan", Goal = Goal.Times, Amount = 5 }, RoundTrip(galan));
+            // An older Course leaves out a step whose action it doesn't know and says so, so it may read the rest.
+            Assert.StartsWith("CRS1:", ShareCode.Export(new QueueState { Steps = new List<Step> { galan } }));
+        }
+
+        [Fact]
+        public void What_a_code_needs_goes_by_its_newest_part()
+        {
+            Step galan = Make("melvor2:Attack", Slayer.MasterPrefix + "melvor2:Galan", Goal.Times, 5);
+            Step gather = Make("melvor2:Smithing", Starter.BestTarget, Goal.UntilStops, 0);
+            gather.Funding = Funding.BankThenSelf;
+
+            Assert.Equal(ShareCode.NeedsNewer, ShareCode.Needs(new[] { gather }));
+            Assert.Equal(ShareCode.NeedsNewerMaster, ShareCode.Needs(new[] { galan }));
+            Assert.Equal(ShareCode.NeedsNewerMaster, ShareCode.Needs(new[] { gather, galan }));
+        }
+
+        [Fact]
         public void Selling_from_the_bank_reads_back_with_its_item()
         {
             Step sell = Make(Starter.SellEntity, "", Goal.UntilStops, 10);

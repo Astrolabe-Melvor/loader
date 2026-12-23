@@ -18,6 +18,16 @@ namespace Astrolabe.Course.Tests
         }
 
         [Fact]
+        public void A_slayer_tasks_step_for_one_master_counts_only_that_masters_tasks()
+        {
+            string galan = Times("melvor2:Attack", Slayer.MasterPrefix + "melvor2:Galan").CountKey;
+
+            Assert.Equal(Slayer.MasterDoneKey("melvor2:Galan"), galan);
+            Assert.NotEqual(Slayer.DoneKey, galan);
+            Assert.NotEqual(Slayer.MasterDoneKey("melvor2:Other"), galan);
+        }
+
+        [Fact]
         public void A_dungeon_step_counts_finished_runs_of_that_dungeon()
         {
             Step crypt = Times("melvor2:Attack", "melvor2:Crypt", area: "melvor2:Crypt");

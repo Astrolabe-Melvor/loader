@@ -17,7 +17,8 @@ namespace Astrolabe.Course;
 /// <remarks>
 /// Format: { "loop":false, "steps":[ { "a":"Skill:Action", "area":"Area", "g":"BankCount", "n":100,
 /// "i":"Item", "s":"Skill", "l":1, "gp":"group", "gn":"group name", "f":"Self", "sell":false, "rm":true, "pr":"*best", "fo":"*heal", "li":"LitLantern,prayer:Radiance", "ld":"Loadout2", "ldn":"Melee", "we":"*best", "st":"*best", "be":"set id", "ben":"set name" } ] }. "f" (funding: Self, None or BankThenSelf),
-/// "sell" (Most GP sells its output), "rm" (the recipe's other mode), a combat step's "pr" (prayers), "fo" (food), "li" (light: ids, "*only:" first for only those, or "*off"), "ld"/"ldn" (loadout id and name, or "*keep"), "we" and "st" (weapon and stance: "*best" or an id), and a skill step's "be"/"ben" (toolbelt set id and name) are written only when not the default, so older codes read as before. "a" is "Skill:*best" to train a skill, "*sell" to sell "i", "*open" to open "i" down to "n", "*bury" to bury "i" (or "*bones" for any) until "n" prayer points, "*shop:Purchase" to buy until the bank holds "n" of "i".
+/// "sell" (Most GP sells its output), "rm" (the recipe's other mode), a combat step's "pr" (prayers), "fo" (food), "li" (light: ids, "*only:" first for only those, or "*off"), "ld"/"ldn" (loadout id and name, or "*keep"), "we" and "st" (weapon and stance: "*best" or an id), and a skill step's "be"/"ben" (toolbelt set id and name) are written only when not the default, so older codes read as before. "a" is "Skill:*best" to train a skill, "*sell" to sell "i", "*open" to open "i" down to "n", "*bury" to bury "i" (or "*bones" for any) until "n" prayer points, "*shop:Purchase" to buy until the bank holds "n" of "i", "Skill:*slayer" for slayer tasks.
+/// "Skill:*slayer:" and a master's full id: slayer tasks of that master only. A Course that doesn't know it reports an unknown action and loads the other steps.
 /// CRS2 adds: "or":[{ "g","n","i","s" }] (more goals; "i" is the currency for g "Currency"), "if":[{ "k":"Level", "n":40,
 /// "i":"Fishing", "v":"Other item", "lt":true }] (k: Level, BankCount, ItemVsItem or Currency; "lt": less than, else at
 /// least) and "else":"wait" (left out: skip). In these a kind Course doesn't know makes the whole step unreadable, never
@@ -31,6 +32,13 @@ static class ShareCode
 
     /// <summary>What a queue needs a newer Course for, said wherever its code is copied.</summary>
     public const string NeedsNewer = "It uses \"or\" goals, conditions, newer goals or the newest Materials choice, so it only loads in Course 0.17 or newer.";
+
+    /// <summary>What a queue with a Slayer tasks step for one master needs: an older Course leaves that step out.</summary>
+    public const string NeedsNewerMaster = "It has a Slayer tasks step for one master, so it needs Course 0.17.1 or newer.";
+
+    /// <summary>What the steps need a newer Course for, the newest version when several do; "" when any Course can load them.</summary>
+    public static string Needs(IReadOnlyCollection<Step> steps) =>
+        steps.Any(s => s.SlayerMaster.Length > 0) ? NeedsNewerMaster : NewParts(steps) ? NeedsNewer : "";
 
     /// <summary>The text looks like a share code (any version this Course reads).</summary>
     public static bool IsCode(string text) => text.StartsWith(Prefix) || text.StartsWith(Prefix2) || text.StartsWith(OldPrefix);
@@ -47,7 +55,7 @@ static class ShareCode
         {
             var o = new JsonObject
             {
-                ["a"] = s.IsSell ? Starter.SellEntity : s.IsOpen ? Starter.OpenEntity : s.IsBury ? PrayerCare.Entity : s.IsShop ? $"{ShopSource.Entity}:{Catalog.Local(s.Action.Target)}" : $"{Catalog.Local(s.Action.Entity)}:{(s.IsBest ? s.Action.Target : Catalog.Local(s.Action.Target))}",
+                ["a"] = s.IsSell ? Starter.SellEntity : s.IsOpen ? Starter.OpenEntity : s.IsBury ? PrayerCare.Entity : s.IsShop ? $"{ShopSource.Entity}:{Catalog.Local(s.Action.Target)}" : $"{Catalog.Local(s.Action.Entity)}:{(s.IsBest || s.IsSlayer ? s.Action.Target : Catalog.Local(s.Action.Target))}",
                 ["g"] = s.Goal.ToString(),
                 ["n"] = s.Amount,
             };
@@ -384,6 +392,12 @@ static class ShareCode
                 step.Action = new ActionRef { Entity = skill.Id, Target = Starter.BestTarget, Label = $"Train {skill.Name}" };
             else if (target == Slayer.Target)
                 step.Action = new ActionRef { Entity = skill.Id, Target = Slayer.Target, Label = "Slayer tasks" };
+            else if (Slayer.MasterOf(target) is { Length: > 0 } masterId)
+            {
+                var master = Slayer.Master(game, masterId);
+                if (master == null) { problems.Add($"Unknown slayer master in {a}"); return; }
+                step.Action = Slayer.MasterRef(skill.Id, master.Id, master.DisplayName.ToString());
+            }
             else if (target == Starter.GoldTarget)
                 step.Action = new ActionRef { Entity = skill.Id, Target = Starter.GoldTarget, Label = $"Most GP: {skill.Name}" };
             else if (target == Mastery.Target)

@@ -284,7 +284,7 @@ sealed partial class QueueWindow
         Note($"Copied a code for your queue ({_queue.State.Steps.Count} steps). " + WhoCanLoad(_queue.State.Steps));
     }
 
-    static string WhoCanLoad(IEnumerable<Step> steps) => ShareCode.NewParts(steps) ? ShareCode.NeedsNewer : "Anyone can paste it here.";
+    static string WhoCanLoad(IReadOnlyCollection<Step> steps) => ShareCode.Needs(steps) is { Length: > 0 } needs ? needs : "Anyone can paste it here.";
 
     /// <summary>Reads the pasted code and says what's in it; nothing changes until you pick what to do with it.</summary>
     void ReadCode()
