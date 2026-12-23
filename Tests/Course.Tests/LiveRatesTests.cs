@@ -6,7 +6,7 @@ namespace Astrolabe.Course.Tests
 {
     /// <summary>
     /// Tests when the live rates are read again (<see cref="LiveRates.Due"/>) and what is left of an earlier reading
-    /// (<see cref="LiveRates.Put"/>): one character's rates must not be another's.
+    /// (<see cref="LiveRates.Restore"/>): one character's rates must not be another's.
     /// </summary>
     public sealed class LiveRatesTests
     {
@@ -21,18 +21,22 @@ namespace Astrolabe.Course.Tests
         }
 
         [Fact]
-        public void An_action_with_no_live_rate_has_the_plans_own_again()
+        public void Every_action_has_the_plans_own_rate_again_before_a_reading()
         {
             var errors = new List<string>();
-            PlanData data = PlanData.Parse("{\"gameVersion\":\"0.11.9\",\"items\":{},\"rates\":[{\"id\":\"Hunting:GreenButterfly\",\"skill\":\"Hunting\",\"name\":\"Green Butterfly\",\"level\":20,\"sec\":268.646,\"xp\":2157,\"out\":[],\"in\":[[\"BasicButterflyKit\",31.54]]}]}", errors.Add)!;
+            PlanData data = PlanData.Parse("{\"gameVersion\":\"0.11.9\",\"items\":{},\"rates\":["
+                + "{\"id\":\"Hunting:GreenButterfly\",\"skill\":\"Hunting\",\"name\":\"Green Butterfly\",\"level\":20,\"sec\":268.646,\"xp\":2157,\"out\":[],\"in\":[[\"BasicButterflyKit\",31.54]]},"
+                + "{\"id\":\"Hunting:BushlandRabbit\",\"skill\":\"Hunting\",\"name\":\"Bushland Rabbit\",\"level\":15,\"sec\":250,\"xp\":2113,\"out\":[],\"in\":[[\"BasicSnare\",27.63]]}]}", errors.Add)!;
             List<PlanData.Rate> plan = data.Rates.ToList();
-            // The last character hunts it trapless, faster.
-            data.Rates[0] = plan[0] with { Xp = 9000, In = new() };
+            // The last character hunts both trapless, faster.
+            for (int i = 0; i < plan.Count; i++) data.Rates[i] = plan[i] with { Xp = 9000, In = new() };
 
-            LiveRates.Put(data, plan, 0, a: null, bottles: 0);
+            LiveRates.Restore(data, plan);
 
             Assert.Empty(errors);
+            Assert.Equal(2, data.Rates.Count);
             Assert.Same(plan[0], data.Rates[0]);
+            Assert.Same(plan[1], data.Rates[1]);
         }
     }
 }

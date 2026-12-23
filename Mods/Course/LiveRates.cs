@@ -31,8 +31,8 @@ static class LiveRates
 {
     static PlanData? s_for;
     static Game? s_game;
-    /// <summary>The plan's own rates, which each reading goes over: an action with no live rate keeps none of the last
-    /// reading's, which may be another character's.</summary>
+    /// <summary>The plan's own rates, which each reading goes over (<see cref="Restore"/>): the last reading's may be
+    /// another character's.</summary>
     static List<PlanData.Rate> s_plan = new();
     static double s_at = double.NegativeInfinity;
     const double RefreshSeconds = 60;
@@ -59,6 +59,7 @@ static class LiveRates
         s_for = data;
         s_game = game;
         s_at = now;
+        Restore(data, s_plan);
         try
         {
             var index = new Dictionary<string, int>();
@@ -88,12 +89,19 @@ static class LiveRates
                     };
                     foreach (var (key, active) in recipes)
                         if (index.TryGetValue(skill + ":" + key, out int at))
-                            n += Put(data, s_plan, at, Rate(game, active), bottles: active is ActiveHerbloreRecipe h ? Math.Max(1, h.MaxBottledCount) : 0);
+                            n += Put(data, at, Rate(game, active), bottles: active is ActiveHerbloreRecipe h ? Math.Max(1, h.MaxBottledCount) : 0);
                 }
             }
             Count = n;
         }
         catch (Exception ex) { Count = 0; log("Live rates: " + ex.Message); }
+    }
+
+    /// <summary>Puts the plan's own rates back, all of them before a reading: an action it gives no live rate, or
+    /// doesn't get to when it fails, keeps none of an earlier one's.</summary>
+    internal static void Restore(PlanData data, List<PlanData.Rate> plan)
+    {
+        for (int i = 0; i < plan.Count; i++) data.Rates[i] = plan[i];
     }
 
     /// <summary>Whether to read the rates again, <paramref name="age"/> seconds after the last time.</summary>
@@ -115,13 +123,11 @@ static class LiveRates
     // Herblore (bottles above 0): RecipeRate counts one bottle, and plan.json's Herblore action is a whole batch of
     // bottles, so the rate is a batch's: your seconds for one, the bottles a Times goal counts in it, and its uses
     // (see Uses).
-    // With no live rate, the plan's own.
-    internal static int Put(PlanData data, List<PlanData.Rate> plan, int i, RecipeRate? a, int bottles)
+    static int Put(PlanData data, int i, RecipeRate? a, int bottles)
     {
-        data.Rates[i] = plan[i];
         if (a == null) return 0;
         double perHour = a.PerHour;
-        data.Rates[i] = plan[i] with
+        data.Rates[i] = data.Rates[i] with
         {
             Sec = Math.Round(a.Seconds * Math.Max(1, bottles), 3),
             Xp = a.XpPerHour,
