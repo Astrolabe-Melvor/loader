@@ -1718,6 +1718,7 @@ sealed class Queue
             _lastOnlineUtc = default;   // a game just loaded: time away counts from its save
             Hook(game);
             if (game.CharacterName != _character) LoadFor(game.CharacterName);
+            LiveRates.PickTraps = State.HuntTune;   // no frame sets it before time away runs
         }
     }
 
