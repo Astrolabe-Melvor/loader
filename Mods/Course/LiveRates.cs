@@ -80,7 +80,7 @@ static class LiveRates
                         _ => Enumerable.Empty<(string, object)>(),
                     };
                     foreach (var (key, active) in recipes)
-                        n += Put(data, index, skill, key, Rate(game, active), bottles: active is ActiveHerbloreRecipe h ? Math.Max(1, h.MaxBottledCount) : 0);
+                        n += Put(data, index, skill, key, Rate(game, active, index.TryGetValue(skill + ":" + key, out int at) ? data.Rates[at].In : new()), bottles: active is ActiveHerbloreRecipe h ? Math.Max(1, h.MaxBottledCount) : 0);
                 }
             }
             Count = n;
@@ -90,11 +90,11 @@ static class LiveRates
 
     /// <summary>
     /// The live rate of one action. A hunt is rated with the setup its step will use (<see cref="Hunting.Used"/>), not
-    /// the one it has now; with no way to trap the animal (no trap in the bank and no trapless) there is none, so the
-    /// plan's rate, which lists a trap, stays.
+    /// the one it has now; with no way to trap the animal (no trap in the bank and no trapless), with the trap that
+    /// <paramref name="listed"/>, what its rate uses so far, names.
     /// </summary>
-    static RecipeRate? Rate(Game game, object active) => active is ActiveHuntingAnimal hunt
-        ? Hunting.Used(game, hunt, PickTraps) is { } s ? RecipeRate.OfHunt(hunt, s.Trap, s.Chance, s.Preserve) : null
+    static RecipeRate? Rate(Game game, object active, List<(string Item, double PerHour)> listed) => active is ActiveHuntingAnimal hunt
+        ? Hunting.Used(game, hunt, PickTraps, listed.Select(x => x.Item)) is { } s ? RecipeRate.OfHunt(hunt, s.Trap, s.Chance, s.Preserve) : null
         : RecipeRate.Of(active);
 
     /// <summary>What a plan asks for of what an action uses: items, but not supplies (food, bait), which the action

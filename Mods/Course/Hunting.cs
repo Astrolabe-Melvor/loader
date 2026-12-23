@@ -61,22 +61,32 @@ static class Hunting
     /// </summary>
     public static Setup? Best(Game game, ActiveHuntingAnimal a)
     {
-        // The chance without whatever is on now, so each way can be added to it.
-        double baseChance = a.Stats.TrappingSuccessChance.Value - (a.TraplessEnabled ? ChanceBonus(a, a.TraplessBonuses)
-            : a.SelectedTrap != null && a.SelectedTrapBonuses.TryGetValue(a.SelectedTrap, out var curBonus) ? ChanceBonus(a, curBonus) : 0);
-        double basePreserve = a.Stats.PreservationChance.Total.Value - (!a.TraplessEnabled && a.SelectedTrap != null && a.SelectedTrapBonuses.TryGetValue(a.SelectedTrap, out var curBonus2) ? Bonus(curBonus2, "PreservationChance") : 0);
-        Setup? best = TraplessOpen(a) ? new Setup(null, true, Math.Clamp(baseChance + ChanceBonus(a, a.TraplessBonuses), 0, 1), 1) : null;
+        Setup? best = TraplessOpen(a) ? new Setup(null, true, Math.Clamp(BaseChance(a) + ChanceBonus(a, a.TraplessBonuses), 0, 1), 1) : null;
         // The game lists fitting traps weakest first.
         for (int i = a.CompatibleTraps.Count - 1; i >= 0; i--)
         {
             Item trap = a.CompatibleTraps[i];
             if (Queue.BankCount(game, trap.Id) <= 0) continue;
-            a.SelectedTrapBonuses.TryGetValue(trap, out var tb);
-            double c = Math.Clamp(baseChance + ChanceBonus(a, tb), 0, 1);
-            if (best == null || c > best.Chance + 1e-9) best = new Setup(trap, false, c, Math.Clamp(basePreserve + Bonus(tb, "PreservationChance"), 0, 1));
+            Setup with = WithTrap(a, trap);
+            if (best == null || with.Chance > best.Chance + 1e-9) best = with;
         }
         return best;
     }
+
+    /// <summary>The trapping chance without whatever is on now, so each way's can be added to it.</summary>
+    static double BaseChance(ActiveHuntingAnimal a) => a.Stats.TrappingSuccessChance.Value - (a.TraplessEnabled ? ChanceBonus(a, a.TraplessBonuses)
+        : a.SelectedTrap != null && a.SelectedTrapBonuses.TryGetValue(a.SelectedTrap, out var on) ? ChanceBonus(a, on) : 0);
+
+    /// <summary>The animal hunted with a trap, in the bank or not.</summary>
+    static Setup WithTrap(ActiveHuntingAnimal a, Item trap)
+    {
+        double basePreserve = a.Stats.PreservationChance.Total.Value - (!a.TraplessEnabled && a.SelectedTrap != null && a.SelectedTrapBonuses.TryGetValue(a.SelectedTrap, out var on) ? Bonus(on, "PreservationChance") : 0);
+        a.SelectedTrapBonuses.TryGetValue(trap, out var bonuses);
+        return new Setup(trap, false, Math.Clamp(BaseChance(a) + ChanceBonus(a, bonuses), 0, 1), Math.Clamp(basePreserve + Bonus(bonuses, "PreservationChance"), 0, 1));
+    }
+
+    /// <summary>The first of the animal's fitting traps that its rate lists (item ids without their namespace), or null.</summary>
+    internal static string? TrapToMake(IEnumerable<string> fitting, IEnumerable<string> listed) => fitting.FirstOrDefault(listed.Contains);
 
     /// <summary>The way the animal is set up now, or null when it has neither a trap nor trapless on.</summary>
     public static Setup? Current(ActiveHuntingAnimal a) =>
@@ -92,10 +102,12 @@ static class Hunting
     }
 
     /// <summary>The way a hunting step will hunt the animal: the best way (<see cref="Best"/>) when steps pick the
-    /// trap, the way it is set up now otherwise.</summary>
-    public static Setup? Used(Game game, ActiveHuntingAnimal a, bool pickTraps) => Used(pickTraps, () => Best(game, a), Current(a));
+    /// trap, the way it is set up now otherwise. With neither, the trap a plan would make for it.</summary>
+    /// <param name="listed">The items the animal's rate uses, which name that trap.</param>
+    public static Setup? Used(Game game, ActiveHuntingAnimal a, bool pickTraps, IEnumerable<string> listed) => Used(pickTraps, () => Best(game, a), Current(a),
+        () => TrapToMake(a.CompatibleTraps.Select(t => Catalog.Local(t.Id)), listed) is { } id ? WithTrap(a, a.CompatibleTraps.First(t => Catalog.Local(t.Id) == id)) : null);
 
-    internal static Setup? Used(bool pickTraps, Func<Setup?> best, Setup? current) => pickTraps ? best() : current;
+    internal static Setup? Used(bool pickTraps, Func<Setup?> best, Setup? current, Func<Setup?> toMake) => (pickTraps ? best() : current) ?? toMake();
 
     /// <summary>
     /// One caught animal, on average, with a trapping chance: (hours, trap tries, tracking actions). Uses the animal's

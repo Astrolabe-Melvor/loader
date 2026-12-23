@@ -51,7 +51,7 @@ namespace Astrolabe.Course.Tests
             var trapless = new Hunting.Setup(null, true, 0.65, 1);
             var best = new Hunting.Setup(NewItem(), false, 0.8, 0);
 
-            Assert.Same(best, Hunting.Used(pickTraps: true, best: () => best, current: trapless));
+            Assert.Same(best, Hunting.Used(pickTraps: true, best: () => best, current: trapless, toMake: () => throw new System.Exception("not asked")));
         }
 
         [Fact]
@@ -59,7 +59,30 @@ namespace Astrolabe.Course.Tests
         {
             var trapless = new Hunting.Setup(null, true, 0.65, 1);
 
-            Assert.Same(trapless, Hunting.Used(pickTraps: false, best: () => throw new System.Exception("not asked"), current: trapless));
+            Assert.Same(trapless, Hunting.Used(pickTraps: false, best: () => throw new System.Exception("not asked"), current: trapless, toMake: () => throw new System.Exception("not asked")));
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void With_no_way_to_trap_it_is_rated_with_the_trap_to_make(bool pickTraps)
+        {
+            var toMake = new Hunting.Setup(NewItem(), false, 0.5, 0);
+
+            Assert.Same(toMake, Hunting.Used(pickTraps, best: () => null, current: null, toMake: () => toMake));
+        }
+
+        [Fact]
+        public void The_trap_to_make_is_the_one_the_plan_lists()
+        {
+            // plan.json's Wild Caribou takes Reinforced Snares and lists its bait too.
+            Assert.Equal("ReinforcedSnare", Hunting.TrapToMake(new[] { "BasicSnare", "ReinforcedSnare" }, new[] { "VegeBait", "ReinforcedSnare" }));
+        }
+
+        [Fact]
+        public void There_is_no_trap_to_make_when_the_plan_lists_none_that_fits()
+        {
+            Assert.Null(Hunting.TrapToMake(new[] { "BasicSnare" }, new[] { "VegeBait" }));
         }
 
         [Fact]
