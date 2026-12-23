@@ -533,15 +533,23 @@ sealed class Queue
     string LiveFile => Path.Combine(_folder, "queues", Safe(_character) + ".json");
     string SavedFolder => Path.Combine(_folder, "saved");
 
-    void LoadFor(string character)
+    internal void LoadFor(string character)
     {
         _character = character;
         State = Read(LiveFile) ?? new QueueState();
-        Starter.SelfBuys = State.SelfBuys;
-        Mastery.Tune = State.MasteryTune;
+        ShareOptions();
         LoadHistory();
         Status = State.Running ? "Resuming" : CanResume ? "Paused" : "Not running";
         Notify();
+    }
+
+    /// <summary>Hands the options the rankings and rates go by to the classes that work them out. Before
+    /// <see cref="Notify"/>: an open Course window reads the rates as soon as it hears of a change.</summary>
+    void ShareOptions()
+    {
+        Starter.SelfBuys = State.SelfBuys;
+        Mastery.Tune = State.MasteryTune;
+        LiveRates.PickTraps = State.HuntTune;   // the planner's Hunting rates follow the trap the steps will use
     }
 
     QueueState? Read(string file)
@@ -705,8 +713,7 @@ sealed class Queue
     void Edit(Action change)
     {
         change();
-        Starter.SelfBuys = State.SelfBuys;
-        Mastery.Tune = State.MasteryTune;
+        ShareOptions();
         Save();
         Notify();
     }
@@ -1718,7 +1725,6 @@ sealed class Queue
             _lastOnlineUtc = default;   // a game just loaded: time away counts from its save
             Hook(game);
             if (game.CharacterName != _character) LoadFor(game.CharacterName);
-            LiveRates.PickTraps = State.HuntTune;   // no frame sets it before time away runs
         }
     }
 
@@ -1837,7 +1843,6 @@ sealed class Queue
         _lastOnlineUtc = DateTime.UtcNow;
         Hook(game);
         if (game.CharacterName != _character) LoadFor(game.CharacterName);
-        LiveRates.PickTraps = State.HuntTune;   // the planner's Hunting rates follow the trap the steps will use
         if (_wasOffline || _hadOffline || _pendingChanged) AfterOffline();
 
         // Slayer rules all the time (Options), unless a Slayer tasks step is applying them already.
