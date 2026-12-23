@@ -420,11 +420,13 @@ sealed class Planner
     /// Several items at once ("own N in total" each), sharing what they have in common: the steps for all of them,
     /// every line after the lines that make its ingredients.
     /// </summary>
-    public List<PlanLine> PlanMany(IEnumerable<(string Item, int Target)> wants)
+    public List<PlanLine> PlanMany(IEnumerable<(string Item, int Target)> items)
     {
+        var wants = items.ToList();
         var lines = new Dictionary<string, PlanLine>();
         var order = new List<string>();
         _used.Clear();
+        foreach (var (item, kept) in SetAside(wants, Bank)) _used[item] = kept;
         foreach (var (item, target) in wants)
         {
             double need = Math.Max(0, target - Bank(item));
@@ -449,6 +451,11 @@ sealed class Planner
         }
         return sorted;
     }
+
+    /// <summary>What the bank holds of the items wanted, up to their targets: not to be used up making one another (an
+    /// Ironsteel Spike Shield takes bars, and spikes made from bars).</summary>
+    public static Dictionary<string, double> SetAside(IEnumerable<(string Item, int Target)> wants, Func<string, int> bank) =>
+        wants.GroupBy(w => w.Item).ToDictionary(g => g.Key, g => (double)Math.Min(g.Max(w => w.Target), bank(g.Key)));
 
     void Expand(string item, double need, Dictionary<string, PlanLine> lines, List<string> order, HashSet<string> seen, int depth, bool root)
     {
