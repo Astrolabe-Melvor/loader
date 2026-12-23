@@ -231,6 +231,7 @@ sealed partial class QueueWindow
         _funding.AddItem("Use what's in the bank");
         _funding.AddItem("Only actions that use nothing from the bank");
         _funding.AddItem("Gather the ingredients itself (your bank stock is left alone)");
+        _funding.AddItem("Use what's in the bank, then gather more");
         _funding.ItemSelected += _ => UpdateSummary();
         _fundRow = Kit.Row(Field("Materials"), _funding);
         addBox.AddChild(_fundRow);
@@ -477,7 +478,7 @@ sealed partial class QueueWindow
             {
                 new TourStep("Do", "Pick the skill, then the action. Besides single actions there are [b]Fastest XP[/b] and [b]Most GP[/b] (they pick the best action and switch as you level), [b]Sell from bank[/b], and for Agility each path or \"(best path)\". [b]Copy what I'm doing[/b] fills in your character's current action.", () => doRow, () => Tab(0)),
                 new TourStep("Until", "When the step ends: a skill reaches a level, the bank holds some of an item, you gain some, it's done N times, time passes, or until it stops by itself. The amount starts from where you are now.", () => _goalRow, () => Tab(0)),
-                new TourStep("Extra choices", "Rows appear for the action you pick: [b]Wearing[/b], weapon and stance for combat; [b]Materials[/b] for Fastest XP and Most GP (use the bank, use nothing, or gather it all); [b]Mode[/b] for the Sacrificial Anvil or Astral Offerings; [b]Toolbelt[/b] for a set from the Toolbelts tab.", () => addBoxCard, () => Tab(0)),
+                new TourStep("Extra choices", "Rows appear for the action you pick: [b]Wearing[/b], weapon and stance for combat; [b]Materials[/b] for Fastest XP and Most GP (use the bank, use nothing, gather it all, or use the bank and then gather); [b]Mode[/b] for the Sacrificial Anvil or Astral Offerings; [b]Toolbelt[/b] for a set from the Toolbelts tab.", () => addBoxCard, () => Tab(0)),
                 new TourStep("The summary", "Says exactly what the step will do and about how fast. Yellow means something needs a look first: a level you don't have, a bank that already holds enough, a missing toolbelt item.", () => _summary, () => Tab(0)),
                 new TourStep("Add it", "Pick where it goes (the end, after the selected step, or the top), then [b]Add step[/b]. Editing a step (double-click it) shows [b]Save changes[/b] and [b]Cancel[/b] here instead.", () => _addRow, () => Tab(0)),
             }),
@@ -1046,6 +1047,7 @@ sealed partial class QueueWindow
                 {
                     Funding.None => "from actions that use nothing from the bank",
                     Funding.Self => "counting the time to gather the ingredients, gathers them first and never touches your bank stock of them",
+                    Funding.BankThenSelf => "using the ingredients in the bank first (counted at their sale value) and gathering more when they run out (counted as time)",
                     _ => "from what you can do with what is in the bank",
                 } + ", and switches as you level" + (s.SellOutput ? "; sells what it makes" : "; keeps what it makes (sell it with Hold or by hand)");
                 if (RewardModes.AnvilUnlocked(game, s.Action.Entity)) text += "; smithing uses the Sacrificial Anvil (GP straight away, a little more than selling)";
@@ -1056,6 +1058,8 @@ sealed partial class QueueWindow
             else if (s.IsBest && !s.IsTech && !s.IsMastery && s.Funding != Funding.Bank)
             {
                 text += s.Funding == Funding.None ? ". Only actions that use nothing from the bank"
+                    : s.Funding == Funding.BankThenSelf ? ". Uses the ingredients in the bank first and gathers more when they run out; ranks by XP per hour counting the time to gather"
+                      + (_queue.State.SelfBuys ? "; buys what no skill makes from the shop" : "")
                     : ". Ranks by XP per hour counting the time to gather the ingredients, gathers them first and never touches your bank stock of them"
                       + (_queue.State.SelfBuys ? "; buys what no skill makes from the shop" : "");
                 if (PlanData.Get(_queue.Folder, _queue.Log) == null) warn.Add("The planner's data is not loaded yet, so it cannot rank actions.");
@@ -1133,6 +1137,7 @@ sealed partial class QueueWindow
                 {
                     Funding.None => ". Only tasks whose action uses nothing from the bank",
                     Funding.Self => ". Gathers the ingredients itself and never touches your bank stock of them",
+                    Funding.BankThenSelf => ". Uses the ingredients in the bank first and gathers more when they run out",
                     _ => ". Only tasks whose action the bank has the ingredients for",
                 };
                 var mPlan = Mastery.Plan(game, mEnt, s.Funding);

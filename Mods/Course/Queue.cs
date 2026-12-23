@@ -39,6 +39,7 @@ public enum Funding
     Bank,      // anything whose ingredients are in the bank
     None,      // only actions that use nothing (gathering, thieving...)
     Self,      // gather the ingredients first, then make; your existing stock is left alone
+    BankThenSelf,   // use the ingredients in the bank, and gather more when they run out
 }
 
 /// <summary>Thieving and Agility: what a queue step does when the bank runs out of the healing food it may use.</summary>
@@ -1970,7 +1971,7 @@ sealed class Queue
     /// <summary>"Woodcutting: Mahogany Tree", or for a train-a-skill step "Train Woodcutting (Mahogany Tree)".</summary>
     public static string Label(Step s) =>
         (s.IsBest || s.IsSlayer ? s.Resolved != null ? $"{s.Action.Label} ({Short(s.Resolved.Label)})" : s.Action.Label : s.Action.Label)
-        + (!s.IsBest ? "" : s.Funding == Funding.None ? ", nothing from the bank" : s.Funding == Funding.Self ? ", self-funded" : "");
+        + (!s.IsBest ? "" : s.Funding == Funding.None ? ", nothing from the bank" : s.Funding == Funding.Self ? ", self-funded" : s.Funding == Funding.BankThenSelf ? ", bank then gathered" : "");
 
     // "Agility: Jump 3 (best path) (Simple Path)" -> "Jump 3: Simple Path"
     static string Short(string label)
@@ -2090,8 +2091,11 @@ sealed class Queue
             // Most GP and Fastest XP rank actions by the planner's rates. The Course window starts loading them, but
             // a queue that runs from the start of a session may never have had the window open.
             PlanData.Get(Folder, Log);
-            ActionRef? top = Starter.BestFor(game, s.Action.Entity, s.Action.Target, s.Funding, s.UseRewardMode)
-                .FirstOrDefault(c => !s.FailedUntil.TryGetValue(c.Target, out double until) || now >= until);
+            bool CanTry(ActionRef c) => !s.FailedUntil.TryGetValue(c.Target, out double until) || now >= until;
+            ActionRef? top = s.Funding == Funding.BankThenSelf && !s.IsMastery && !s.IsTech
+                ? Ingredients.Pick((s.IsGold ? Starter.GoldScored(game, s.Action.Entity, s.Funding) : Starter.BestScored(game, s.Action.Entity, s.Funding, s.UseRewardMode))
+                    .Where(x => CanTry(x.Ref)).ToList(), s.Resolved)
+                : Starter.BestFor(game, s.Action.Entity, s.Action.Target, s.Funding, s.UseRewardMode).FirstOrDefault(CanTry);
             if (top != null && (s.Resolved == null || s.Resolved.Target != top.Target || s.Resolved.Area != top.Area))
             {
                 if (s.IsMastery) NoteMastery(game, s, top);
@@ -2124,6 +2128,7 @@ sealed class Queue
                 s.State = PlanData.Loaded == null && (s.IsGold || s.Funding != Funding.Bank) ? "waiting for the planner data (" + PlanData.State + ")"
                     : s.Funding == Funding.None ? "waiting: everything here uses something from the bank"
                     : s.Funding == Funding.Self ? "waiting: nothing here can be gathered for at your levels"
+                    : s.Funding == Funding.BankThenSelf && !s.IsMastery ? "waiting: nothing here has its ingredients in the bank or can be gathered for at your levels"
                     : s.IsMastery ? "waiting: no Mastery Guild task left that Course can work on (the rest are yours to do)"
                     : s.IsGold ? "waiting: nothing makes GP with what you have"
                     : Opener.IsShut(game, s.Action) ? "waiting: nothing to train yet"
@@ -2137,8 +2142,8 @@ sealed class Queue
         ActionRef act = s.Effective;
         if ((s.IsBest || s.IsSlayer) && s.Resolved == null) return switched;
 
-        // Self-funded: out of what this step gathered, so gather more before making again.
-        if (s.IsBest && s.Funding == Funding.Self && SelfFund(game, s, act, index, now)) return true;
+        // Steps that gather their own ingredients: out of what they may use, so gather more before making again.
+        if (s.IsBest && (s.Funding is Funding.Self or Funding.BankThenSelf) && SelfFund(game, s, act, index, now)) return true;
 
         // Back from a pause: items gained from here count again, on top of what it had.
         if (s.Begun && s.Held is int held) { s.StartCount = BankCount(game, s.Item) - held; s.Held = null; }
@@ -2528,10 +2533,11 @@ sealed class Queue
     const double GatherHours = 0.25;
 
     /// <summary>
-    /// Self-funded Most GP and Fastest XP: the ingredients of the picked action come from gathering, never from what
-    /// was already in the bank. The bank count of each ingredient when the step first uses it is kept aside; when
-    /// what is above it runs out, making stops and steps that gather about <see cref="GatherHours"/> of making's worth
-    /// are put in front of this one. Returns true when it did something this tick.
+    /// Most GP, Fastest XP and Mastery steps that gather the ingredients of the picked action. Self-funded ones never
+    /// use what was already in the bank: the bank count of each ingredient when the step first uses it is kept aside.
+    /// Bank-then-gather ones use the bank's too, and keep nothing aside. When what the step may use runs out
+    /// (<see cref="Ingredients.Short"/>), making stops and steps that gather about <see cref="GatherHours"/> of
+    /// making's worth are put in front of this one. Returns true when it did something this tick.
     /// </summary>
     bool SelfFund(Game game, Step s, ActionRef act, int index, double now)
     {
@@ -2545,11 +2551,11 @@ sealed class Queue
             if (full == null) return false;
             wants.Add((local, full, perHour, rate.Uses.FirstOrDefault(u => u.Item == local)?.Start ?? 1));
         }
-        bool low = false, running = Starter.IsRunning(game, act);
+        bool low = false, self = s.Funding == Funding.Self, running = Starter.IsRunning(game, act);
         foreach (var w in wants)
         {
-            int have = BankCount(game, w.Full);
-            if (!s.Reserve.TryGetValue(w.Full, out int keep)) s.Reserve[w.Full] = keep = have;   // what you had stays yours
+            int have = BankCount(game, w.Full), keep = 0;
+            if (self && !s.Reserve.TryGetValue(w.Full, out keep)) s.Reserve[w.Full] = keep = have;   // what you had stays yours
             if (Ingredients.Short(have, keep, w.Start, running)) low = true;
         }
         if (!low) return false;
@@ -2557,8 +2563,8 @@ sealed class Queue
         if (running) Starter.Component(game, act)?.TryStop(true);
         if (now - s.GatherWindowStart > 1800) { s.GatherWindowStart = now; s.Gathers = 0; }
         // Fastest XP may buy what no skill makes (Sushi Base); Most GP never spends GP on its own ingredients.
-        var planner = new Planner(data, game, selfFunded: true, buy: !s.IsGold && State.SelfBuys);
-        List<PlanLine> lines = planner.PlanMany(wants.Select(w => (w.Local, s.Reserve[w.Full] + Math.Max(w.Start, (int)Math.Ceiling(w.PerHour * GatherHours)))));
+        var planner = new Planner(data, game, selfFunded: self, buy: !s.IsGold && State.SelfBuys);
+        List<PlanLine> lines = planner.PlanMany(wants.Select(w => (w.Local, (self ? s.Reserve[w.Full] : 0) + Math.Max(w.Start, (int)Math.Ceiling(w.PerHour * GatherHours)))));
         planner.ResolveIds(lines);
         List<Step> steps = lines.Any(l => l.Problem.Length > 0) ? new() : planner.ToSteps(lines);
         // No way to gather it, or rounds of gathering that don't last (a gather step keeps being skipped): pick

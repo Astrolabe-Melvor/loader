@@ -91,6 +91,15 @@ namespace Astrolabe.Course.Tests
         }
 
         [Fact]
+        public void A_step_that_uses_the_bank_then_gathers_reads_back_with_its_funding()
+        {
+            Step best = Make("melvor2:Smithing", Starter.BestTarget, Goal.UntilStops, 0);
+            best.Funding = Funding.BankThenSelf;
+
+            Assert.Equal(Plain with { Action = "Smithing:*best", Funding = Funding.BankThenSelf }, RoundTrip(best));
+        }
+
+        [Fact]
         public void Selling_from_the_bank_reads_back_with_its_item()
         {
             Step sell = Make(Starter.SellEntity, "", Goal.UntilStops, 10);

@@ -385,7 +385,10 @@ sealed class Planner
     /// something it needs can't be made at your levels. 0 for actions that use nothing.
     /// </summary>
     public double InputHours(PlanData.Rate r) =>
-        r.In.Sum(x => x.PerHour * (_costNow.TryGetValue(x.Item, out double c) ? c : double.PositiveInfinity));
+        r.In.Sum(x => x.PerHour * GatherHours(x.Item));
+
+    /// <summary>Hours of play to get one of an item with what you can do now; infinity when you can't.</summary>
+    public double GatherHours(string item) => _costNow.TryGetValue(item, out double c) ? c : double.PositiveInfinity;
 
     double UnitCost(string item) =>
         _costNow.TryGetValue(item, out double a) ? a : _costAny.TryGetValue(item, out double b) ? b : double.PositiveInfinity;
