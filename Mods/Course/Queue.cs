@@ -1176,7 +1176,12 @@ sealed class Queue
         Note(from > 0 ? $"Queue started from step {from + 1}" : "Queue started");
     });
 
-    public void Pause() => Edit(() => { PauseNow("Paused"); Note("Queue paused"); _pausedByFight = PauseFight(true); });
+    public void Pause() => Edit(() =>
+    {
+        PauseNow("Paused");
+        Note("Queue paused");
+        _pausedFight = PauseFight(true) && _game is Game game ? Fight(game)?.CurrentDescription : null;
+    });
 
     /// <summary>Ends the step the queue is on, and the action it runs: the queue moves on (or stays paused) without it.
     /// It counts as done this time round, or comes off the list. Undo brings it back as it was.</summary>
@@ -1205,7 +1210,8 @@ sealed class Queue
     readonly HashSet<Step> _hitWarned = new();     // steps already warned about a monster that hits too hard
     double _hitCheckAt;
     readonly HashSet<Step> _foodWarned = new();    // steps already warned that their food won't last
-    bool _pausedByFight;     // queue and fight paused together: unpausing the fight in the game resumes the queue
+    // The monster or dungeon fought when queue and fight paused together: unpausing that fight in the game resumes the queue.
+    GamesByMalcs.Melvor2.Data.IDescribedObject? _pausedFight;
 
     static GamesByMalcs.Melvor2.Entities.Combat.CombatActionComponent? Fight(Game game) =>
         game.Entities.GetAllObjects().OfType<GamesByMalcs.Melvor2.Entities.Combat.CombatEntity>().FirstOrDefault()?.Action;
@@ -1222,19 +1228,21 @@ sealed class Queue
         return fight.IsPaused == pause;
     }
 
-    /// <summary>The player paused or unpaused the fight in the game: the queue does the same while it is on a combat step.</summary>
-    void FightPausedChanged(bool paused)
+    /// <summary>The player paused or unpaused the fight in the game: the queue does the same while it is on a combat step.
+    /// The game also unpauses a fight it stops, as when the player starts something else, and keeps one paused when the
+    /// player picks another monster: neither is the queue's fight going on, so the queue stays paused.</summary>
+    internal void FightPausedChanged(GamesByMalcs.Melvor2.Entities.Combat.CombatActionComponent fight, bool paused)
     {
-        if (_ownFightPause || GameAccess.IsComputingOffline || _game is not Game game) return;
+        if (_ownFightPause || _game is not Game game) return;
         if (paused && State.Running && OnCombatStep(game))
         {
             Edit(() => { PauseNow("Paused with the fight"); Note("Queue paused: the fight was paused"); });
-            _pausedByFight = true;
+            _pausedFight = fight.CurrentDescription;
         }
-        else if (!paused && _pausedByFight)
+        else if (!paused && _pausedFight is { } was)
         {
-            _pausedByFight = false;
-            if (CanResume) Resume();
+            _pausedFight = null;
+            if (fight.IsStarted && fight.CurrentDescription == was && CanResume) Resume();
         }
     }
 
@@ -1283,7 +1291,7 @@ sealed class Queue
         State.Running = true;
         Status = "Resuming";
         Note("Queue resumed");
-        _pausedByFight = false;
+        _pausedFight = null;
         PauseFight(false);
         Settle();
     });
@@ -1505,7 +1513,7 @@ sealed class Queue
                     if (comp is GamesByMalcs.Melvor2.Entities.Combat.CombatActionComponent cbt)
                     {
                         cbt.PlayerDied += (_, e) => Died(e.LostItem);
-                        cbt.IsPausedChanged += (_, e) => FightPausedChanged(e.NewValue);
+                        cbt.IsPausedChanged += (_, e) => { if (!GameAccess.IsComputingOffline) FightPausedChanged(cbt, e.NewValue); };
                     }
                     else if (comp is GamesByMalcs.Melvor2.Entities.Thieving.ThievingActionComponent thv) thv.Died += (_, e) => Died(e.LostItem);
                     else if (comp is GamesByMalcs.Melvor2.Entities.Agility.AgilityActionComponent agl) agl.Died += (_, e) => Died(e.LostItem);
