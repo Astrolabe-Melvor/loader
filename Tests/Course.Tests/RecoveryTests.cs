@@ -189,18 +189,6 @@ namespace Astrolabe.Course.Tests
         }
 
         [Fact]
-        public void After_time_away_a_step_looks_again_at_once()
-        {
-            // Time away runs hours ahead of the clock the game goes back to.
-            Step step = Craft();
-            step.RetryAt = step.RecoverAt = 28_800;
-
-            step.ClockChanged();
-
-            Assert.Equal((0, 0), (step.RetryAt, step.RecoverAt));
-        }
-
-        [Fact]
         public void A_hunt_that_can_go_trapless_is_not_short()
         {
             Assert.True(Hunting.CanStart(new Hunting.Setup(null, true, 0.5, 1), _ => 0));

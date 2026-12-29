@@ -246,7 +246,10 @@ public sealed class Step
     /// <summary>Time away runs on a clock of its own, hours ahead: times noted on it would hold the step up after.</summary>
     internal void ClockChanged()
     {
-        RetryAt = BestCheckAt = BeltCheckAt = LastRestart = RecoverAt = 0;
+        RetryAt = BestCheckAt = BeltCheckAt = ShutCheckAt = LastRestart = RecoverAt = 0;
+        // A window from 0 isn't over until the clock is past its length, so what it counts starts again too.
+        RefillWindowStart = FoodWindowStart = 0;
+        Refills = FoodRuns = 0;
         FailedUntil.Clear();
     }
 
