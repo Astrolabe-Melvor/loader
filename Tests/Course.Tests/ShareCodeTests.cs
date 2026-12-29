@@ -101,6 +101,36 @@ namespace Astrolabe.Course.Tests
             Assert.StartsWith("CRS2:", ShareCode.Export(new QueueState { Steps = new List<Step> { best } }));
         }
 
+        [Theory]
+        [InlineData(WhenShort.MakeMore)]
+        [InlineData(WhenShort.Wait)]
+        public void What_a_step_does_when_short_reads_back(WhenShort choice)
+        {
+            Step cowl = Make("melvor2:Crafting", "melvor2:HardLeatherCowl", Goal.Times, 100);
+            cowl.WhenShort = choice;
+
+            Assert.Equal(Plain with { Action = "Crafting:HardLeatherCowl", Goal = Goal.Times, Amount = 100, WhenShort = choice }, RoundTrip(cowl));
+            // An older Course leaves the choice out and runs the step as it always did, so it can have the code.
+            Assert.StartsWith("CRS1:", ShareCode.Export(new QueueState { Steps = new List<Step> { cowl } }));
+        }
+
+        [Fact]
+        public void An_unknown_choice_for_when_short_reads_as_the_default()
+        {
+            var (steps, _) = ShareCode.Read(Code("""{"steps":[{"a":"Crafting:HardLeatherCowl","g":"Times","n":5,"ro":"Borrow"}]}"""));
+
+            Assert.Equal(WhenShort.Default, Assert.Single(steps)!.WhenShort);
+        }
+
+        [Fact]
+        public void The_players_own_recovery_options_stay_out_of_a_code()
+        {
+            var steps = new List<Step> { Make("melvor2:Crafting", "melvor2:HardLeatherCowl", Goal.Times, 100) };
+
+            Assert.Equal(ShareCode.Export(new QueueState { Steps = steps }),
+                ShareCode.Export(new QueueState { Steps = steps, Recover = false, RecoverAvoid = new() { "Combat" } }));
+        }
+
         [Fact]
         public void Selling_from_the_bank_reads_back_with_its_item()
         {

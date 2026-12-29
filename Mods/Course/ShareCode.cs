@@ -17,7 +17,7 @@ namespace Astrolabe.Course;
 /// <remarks>
 /// Format: { "loop":false, "steps":[ { "a":"Skill:Action", "area":"Area", "g":"BankCount", "n":100,
 /// "i":"Item", "s":"Skill", "l":1, "gp":"group", "gn":"group name", "f":"Self", "sell":false, "rm":true, "pr":"*best", "fo":"*heal", "li":"LitLantern,prayer:Radiance", "ld":"Loadout2", "ldn":"Melee", "we":"*best", "st":"*best", "be":"set id", "ben":"set name" } ] }. "f" (funding: Self, None or BankThenSelf),
-/// "sell" (Most GP sells its output), "rm" (the recipe's other mode), a combat step's "pr" (prayers), "fo" (food), "li" (light: ids, "*only:" first for only those, or "*off"), "ld"/"ldn" (loadout id and name, or "*keep"), "we" and "st" (weapon and stance: "*best" or an id), and a skill step's "be"/"ben" (toolbelt set id and name) are written only when not the default, so older codes read as before. "a" is "Skill:*best" to train a skill, "*sell" to sell "i", "*open" to open "i" down to "n", "*bury" to bury "i" (or "*bones" for any) until "n" prayer points, "*shop:Purchase" to buy until the bank holds "n" of "i".
+/// "sell" (Most GP sells its output), "rm" (the recipe's other mode), "ro" (when it runs out of an ingredient: "make" more or "wait"), a combat step's "pr" (prayers), "fo" (food), "li" (light: ids, "*only:" first for only those, or "*off"), "ld"/"ldn" (loadout id and name, or "*keep"), "we" and "st" (weapon and stance: "*best" or an id), and a skill step's "be"/"ben" (toolbelt set id and name) are written only when not the default, so older codes read as before. "a" is "Skill:*best" to train a skill, "*sell" to sell "i", "*open" to open "i" down to "n", "*bury" to bury "i" (or "*bones" for any) until "n" prayer points, "*shop:Purchase" to buy until the bank holds "n" of "i".
 /// CRS2 adds: "or":[{ "g","n","i","s" }] (more goals; "i" is the currency for g "Currency"), "if":[{ "k":"Level", "n":40,
 /// "i":"Fishing", "v":"Other item", "lt":true }] (k: Level, BankCount, ItemVsItem or Currency; "lt": less than, else at
 /// least) and "else":"wait" (left out: skip). In these a kind Course doesn't know makes the whole step unreadable, never
@@ -73,6 +73,7 @@ static class ShareCode
             if (s.Funding != Funding.Bank) o["f"] = s.Funding.ToString();
             if (!s.SellOutput) o["sell"] = false;
             if (s.UseRewardMode) o["rm"] = true;
+            if (s.WhenShort != WhenShort.Default) o["ro"] = s.WhenShort == WhenShort.MakeMore ? "make" : "wait";
             if (s.Opens != null)
             {
                 o["o"] = $"{Catalog.Local(s.Opens.Entity)}:{Catalog.Local(s.Opens.Target)}";
@@ -114,12 +115,12 @@ static class ShareCode
     /// Prayers, Food and Light are the step's own settings ("pr", "fo", "li"), "" when unknown. Gear is the loadout's id
     /// ("*keep" to leave it) and GearName its name ("ld", "ldn"); Weapon and Stance "*best" or an id ("we", "st"); Belt
     /// a toolbelt set's id and BeltName its name ("be", "ben"). Or, OnlyIf and Wait are "or", "if" and "else", null (and
-    /// false) when the code has none.</summary>
+    /// false) when the code has none. WhenShort is "ro", the default when missing or unknown.</summary>
     public sealed record CodeStep(string Action, Goal Goal, int Amount, Funding Funding, bool SellOutput, bool UseRewardMode,
         string Area, string Item, string Skill, string Group, string GroupName, string Opens, string OpensArea,
         string Prayers = "", string Food = "", string Light = "",
         string Gear = "", string GearName = "", string Weapon = "", string Stance = "", string Belt = "", string BeltName = "",
-        IReadOnlyList<CodeGoal>? Or = null, IReadOnlyList<CodeCondition>? OnlyIf = null, bool Wait = false);
+        IReadOnlyList<CodeGoal>? Or = null, IReadOnlyList<CodeCondition>? OnlyIf = null, bool Wait = false, WhenShort WhenShort = WhenShort.Default);
 
     public sealed record CodeGoal(Goal Goal, int Amount, string Item, string Skill);
     public sealed record CodeCondition(ConditionKind Kind, bool Below, int Amount, string Id, string Other);
@@ -189,7 +190,8 @@ static class ShareCode
             BeltName: Str(n, "ben"),
             Or: Parts(n, "or", Step.MaxGoals - 1, ReadGoal),
             OnlyIf: Parts(n, "if", Step.MaxConditions, ReadCondition),
-            Wait: Str(n, "else") == "wait");
+            Wait: Str(n, "else") == "wait",
+            WhenShort: Str(n, "ro") switch { "make" => WhenShort.MakeMore, "wait" => WhenShort.Wait, _ => WhenShort.Default });
     }
 
     /// <summary>Whether the queue a code came from loops ("loop"). Adding a code's steps to your queue leaves your own
@@ -257,6 +259,7 @@ static class ShareCode
                 UseRewardMode = n.UseRewardMode,
                 Prayers = n.Prayers,
                 Food = n.Food,
+                WhenShort = n.WhenShort,
             };
             if (n.Light.Length > 0)
             {
