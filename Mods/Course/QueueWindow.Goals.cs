@@ -87,6 +87,7 @@ sealed partial class QueueWindow
         _ors.Clear();
         _ifs.Clear();
         _ifNot.Select(0);
+        _whenShort.Select(0);
         ShowMore();
     }
 
