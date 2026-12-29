@@ -109,6 +109,13 @@ static class Hunting
 
     internal static Setup? Used(bool pickTraps, Func<Setup?> best, Setup? current, Func<Setup?> toMake) => (pickTraps ? best() : current) ?? toMake();
 
+    /// <summary>Whether a hunting step can start with what the bank holds now: the way it will hunt needs no trap, or
+    /// its trap is there.</summary>
+    public static bool CanStart(Game game, ActiveHuntingAnimal a, bool pickTraps) =>
+        CanStart(pickTraps ? Best(game, a) : Current(a), trap => Queue.BankCount(game, trap.Id));
+
+    internal static bool CanStart(Setup? way, Func<Item, int> bank) => way != null && (way.Trap == null || bank(way.Trap) > 0);
+
     /// <summary>
     /// One caught animal, on average, with a trapping chance: (hours, trap tries, tracking actions). Uses the animal's
     /// live speeds (gear, levels and bait already in them).

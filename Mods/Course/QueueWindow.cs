@@ -31,9 +31,9 @@ sealed partial class QueueWindow
     MasteryPanel _mastery = null!;
     readonly BeltEditor _beltEditor;
     readonly OptionButton _belt;
-    readonly HBoxContainer _beltRow, _goldRow, _fundRow, _rewardRow;
+    readonly HBoxContainer _beltRow, _goldRow, _fundRow, _shortRow, _rewardRow;
     readonly CheckBox _sellOut, _reward;
-    readonly OptionButton _funding;
+    readonly OptionButton _funding, _whenShort;
     int _tab;
     bool _tabPinned;   // the player opened a tab while the queue runs (otherwise tabs fold away to give the table room)
 
@@ -239,6 +239,14 @@ sealed partial class QueueWindow
         _funding.ItemSelected += _ => UpdateSummary();
         _fundRow = Kit.Row(Field("Materials"), _funding);
         addBox.AddChild(_fundRow);
+        _whenShort = new OptionButton { CustomMinimumSize = new Vector2(300, 0),
+            TooltipText = "When the bank has too little left for its next action. Make more puts steps before this one that get the rest of what it needs, then carries on where it was. Waiting gives it a while (longer with an idle action), then skips it." };
+        _whenShort.AddItem("the default");
+        _whenShort.AddItem("make more, then come back");
+        _whenShort.AddItem("wait, then skip it");
+        _whenShort.ItemSelected += _ => UpdateSummary();
+        _shortRow = Kit.Row(Field("If it runs out"), _whenShort);
+        addBox.AddChild(_shortRow);
         _reward = new CheckBox { Text = "Use the Sacrificial Anvil" };
         _reward.Toggled += _ => UpdateSummary();
         _rewardHint = Kit.Label("", null, 12, "Dim");
@@ -301,7 +309,7 @@ sealed partial class QueueWindow
                 _ => "Never get an ingredient by opening chests, packs or clumps",
             }));
         }
-        avoidRow.AddChild(Kit.Label("also used by \"Make what it needs first\"", null, 12, "Dim"));
+        avoidRow.AddChild(Kit.Label("for this plan only: steps that run out have their own list (Options, Queue)", null, 12, "Dim"));
         planBox.AddChild(avoidRow);
         _planTable = MakeTable(new[] { "Step", "Until the bank holds", "In the bank", "Takes about" }, new[] { 340, 210, 100, 130 }, 2, 150,
             expandCols: new[] { 0, 1 }, ratios: new[] { 3, 2, 0, 0 });
@@ -482,7 +490,7 @@ sealed partial class QueueWindow
             {
                 new TourStep("Do", "Pick the skill, then the action. Besides single actions there are [b]Fastest XP[/b] and [b]Most GP[/b] (they pick the best action and switch as you level), [b]Sell from bank[/b], and for Agility each path or \"(best path)\". [b]Copy what I'm doing[/b] fills in your character's current action.", () => doRow, () => Tab(0)),
                 new TourStep("Until", "When the step ends: a skill reaches a level, the bank holds some of an item, you gain some, it's done N times, time passes, until only so many of an item are left, or until it stops by itself. The amount starts from where you are now. [b]+ or[/b] adds another goal: the first one reached ends the step. [b]+ only if[/b] adds a condition (a level, a bank count, a currency): when it doesn't hold as the step's turn comes, the step is skipped or waits.", () => _goalRow, () => Tab(0)),
-                new TourStep("Extra choices", "Rows appear for the action you pick: [b]Wearing[/b], weapon and stance for combat; [b]Materials[/b] for Fastest XP and Most GP (use the bank, use nothing, gather it all, or use the bank and then gather); [b]Mode[/b] for the Sacrificial Anvil or Astral Offerings; [b]Toolbelt[/b] for a set from the Toolbelts tab.", () => addBoxCard, () => Tab(0)),
+                new TourStep("Extra choices", "Rows appear for the action you pick: [b]Wearing[/b], weapon and stance for combat; [b]Materials[/b] for Fastest XP and Most GP (use the bank, use nothing, gather it all, or use the bank and then gather); [b]Mode[/b] for the Sacrificial Anvil or Astral Offerings; [b]If it runs out[/b] for what a step does when the bank has too few ingredients; [b]Toolbelt[/b] for a set from the Toolbelts tab.", () => addBoxCard, () => Tab(0)),
                 new TourStep("The summary", "Says exactly what the step will do and about how fast. Yellow means something needs a look first: a level you don't have, a bank that already holds enough, a missing toolbelt item.", () => _summary, () => Tab(0)),
                 new TourStep("Add it", "Pick where it goes (the end, after the selected step, or the top), then [b]Add step[/b]. Editing a step (double-click it) shows [b]Save changes[/b] and [b]Cancel[/b] here instead.", () => _addRow, () => Tab(0)),
             }),
@@ -523,7 +531,7 @@ sealed partial class QueueWindow
             ("Options", new[]
             {
                 new TourStep("Sections", "Options are in five sections. Pick one on the left. Settings that depend on another sit under it and dim when it's off.", () => _optNav[0].GetParent() as Control, () => Opt(0)),
-                new TourStep("Queue", "Start over when it ends, take finished steps off, pause when the bank is full, and a sound and taskbar flash when it needs you.", () => _optPages[0], () => Opt(0)),
+                new TourStep("Queue", "Start over when it ends, take finished steps off, pause when the bank is full, make more when a step runs out of ingredients, and a sound and taskbar flash when it needs you.", () => _optPages[0], () => Opt(0)),
                 new TourStep("Gear and combat", "Put on each step's gear when it starts. Under it: the default combat loadout, the slayer gauntlet, light for dark areas and prayer points. And more ammo when it runs out.", () => _optPages[1], () => Opt(1)),
                 new TourStep("Thieving and agility", "Best XP gear, and food: keeps the bonus food (sushi, soup) on and heals with plain food before a failure could knock you out, at the HP you set.", () => _optPages[2], () => Opt(2)),
                 new TourStep("Food", "In fights: keep the fight's bonus food on and heal with plain food, heal when a hit could knock you out (or only below an HP %), and switch food when it runs out. Then what fights, thieving and agility share: the eating order, what a step does when healing food runs out (Make more shows what it would make and how), and your food list, which folds by group; untick a food to keep it out.", () => _optPages[3], () => Opt(3)),
@@ -916,6 +924,9 @@ sealed partial class QueueWindow
         _beltRow.Visible = belted;
         _goldRow.Visible = !sell && _do.IsGold;
         _fundRow.Visible = !sell && _do.IsBest && !_do.IsTech;
+        _shortRow.Visible = !sell && game != null && a != null && !_do.IsBest && !_do.IsSlayer
+            && Recovery.SetAmount(_ors.Select(o => o.Goal).Prepend(g)) && UsesIngredients(game, a);
+        _whenShort.SetItemText(0, $"the default ({(_queue.State.Recover ? "make more" : "wait")})");
         _rewardRow.Visible = false;
         // Sacrificial Anvil, Astral Offerings: a choice for steps that don't count items; Most GP uses the anvil anyway.
         if (!sell && game != null && a != null && !_do.IsGold && !_do.IsTech && !_do.IsMastery && g is not (Goal.BankCount or Goal.MoreItems) && !OrCountsItems)
@@ -948,6 +959,10 @@ sealed partial class QueueWindow
         _now.Text = game == null ? "Load a character to pick actions." : "Doing now: " + (now?.Label ?? "nothing");
         UpdateSummary();
     }
+
+    /// <summary>Whether the action uses items it can run out of: a recipe's, an entry cost, a hunt's traps.</summary>
+    static bool UsesIngredients(Game game, ActionRef a) =>
+        Catalog.NeedsInput(game, a) || (PlanData.Loaded is { } data && Starter.RateFor(game, data, a) is { In.Count: > 0 });
 
     /// <summary>Starts the amount from where you are now. Skipped while a step is being loaded for editing.</summary>
     void Suggest()
@@ -1195,7 +1210,8 @@ sealed partial class QueueWindow
                 if (after >= 0) text = text.Insert(after + counted.Length, $" (have {Queue.BankCount(game, bank.Item):N0})");
             }
             if (PlanData.Loaded is { } sd && Queue.Shortfall(game, sd, s) is { Count: > 0 } sf)
-                warn.Add($"Not enough {string.Join(" or ", sf.Select(x => x.Name))} in the bank for all of it (it needs {string.Join(", ", sf.Select(x => $"{x.Need:N0} {x.Name}, you have {x.Have:N0}"))}), so the step stops when it runs out. Once it's added, right-click it and pick Make what it needs first.");
+                warn.Add($"Not enough {string.Join(" or ", sf.Select(x => x.Name))} in the bank for all of it (it needs {string.Join(", ", sf.Select(x => $"{x.Need:N0} {x.Name}, you have {x.Have:N0}"))}), "
+                    + (Recovery.On(s, _queue.State.Recover) ? "so it makes more when it runs out." : "so the step stops when it runs out. Once it's added, right-click it and pick Make what it needs first."));
             if (s.Goal == Goal.JournalLevel && Hunting.Animal(game, s.Action) is { } shunt)
             {
                 var jx = shunt.JournalEntry.Experience;
@@ -1334,6 +1350,7 @@ sealed partial class QueueWindow
             SellOutput = !_goldRow.Visible || _sellOut.ButtonPressed,
             Funding = _fundRow.Visible ? (Funding)Math.Max(0, _funding.Selected) : Funding.Bank,
             UseRewardMode = _rewardRow.Visible && _reward.ButtonPressed,
+            WhenShort = _shortRow.Visible ? (WhenShort)Math.Max(0, _whenShort.Selected) : WhenShort.Default,
         };
         if (s.Goal is Goal.Level or Goal.BankCount or Goal.MoreItems or Goal.MasteryRank or Goal.ItemLeft or Goal.Currency)
         {
@@ -1434,6 +1451,7 @@ sealed partial class QueueWindow
             if (!s.IsSell && !s.IsOpen && !s.IsBury) FillBelt(s.Action.Entity, s.Belt);
             _sellOut.ButtonPressed = s.SellOutput;
             _funding.Select((int)s.Funding);
+            _whenShort.Select((int)s.WhenShort);
             _reward.ButtonPressed = s.UseRewardMode;
             RefreshTargets(s.Goal == Goal.Level ? s.Skill : s.Item);
             _amount.MinValue = 0;
@@ -1885,6 +1903,16 @@ sealed partial class QueueWindow
         deathBox.AddChild(Indent(Hint("Each death loses an equipped item or part of a stack. Skipping goes on to the next step; pausing waits for you to change gear or food, then Resume gives the step a fresh count. 0: never."), 0));
         q.AddChild(deathBox);
         Setting(q, "Show the skill a step starts", "When the queue starts a step's action, the game switches to that skill's page, as if you clicked the current-action button in the sidebar. Off: you stay on whatever page you're looking at.", s => s.FollowView, (s, v) => s.FollowView = v);
+        // Getting more of what a step runs out of, and the ways that doesn't use.
+        Setting(q, "Make more when a step runs out of ingredients", "For steps to make items or do something a number of times: gets the rest of what the step needs in steps before it, then carries on. Only with what you can do now; else the step waits, then is skipped. A step can choose for itself.", s => s.Recover, (s, v) => s.Recover = v);
+        var never = Kit.Row(Kit.Label("Never by:", null, 13, "Dim"));
+        foreach (var (key, label) in Planner.AvoidKinds)
+        {
+            string k = key;
+            never.AddChild(Option(label, s => s.RecoverAvoid?.Contains(k) == true, (s, on) => { s.RecoverAvoid ??= new(); if (on) s.RecoverAvoid.Add(k); else s.RecoverAvoid.Remove(k); }));
+        }
+        never.AddChild(Kit.Label("also for \"Make what it needs first\"", null, 12, "Dim"));
+        q.AddChild(Indent(never, 28));
         Setting(q, "Fastest XP may buy ingredients no skill makes", "When it gathers its own ingredients: buys them from the shop (Sushi Base), earning the GP first. Most GP never does.", s => s.SelfBuys, (s, v) => s.SelfBuys = v);
         Setting(q, "Turn on rare events for the skill being trained", "An Aurora and the like wait for Activate Now in the skill's Rare Events panel; this turns one on when a step trains that skill. Its time only runs down while you train that skill.", s => s.RareEvents, (s, v) => s.RareEvents = v);
         Setting(q, "Sound and taskbar flash", "When the queue finishes, skips a step or pauses.", s => s.Alerts, (s, v) => s.Alerts = v);
