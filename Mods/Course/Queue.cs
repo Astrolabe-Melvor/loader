@@ -176,6 +176,17 @@ public sealed class Step
     public Dictionary<string, int> Reserve { get; set; } = new();
     /// <summary>Put in by a self-funded step to gather its ingredients; removed once done, at the next round.</summary>
     public bool Gather { get; set; }
+    /// <summary>What it does when the bank has too few of an ingredient (item and Times goals).</summary>
+    public WhenShort WhenShort { get; set; }
+    /// <summary>A recovery step: put in to get the shortfall of the step after it, removed once done and that step runs again
+    /// (<see cref="Recovery.Spent"/>).</summary>
+    public bool Recovers { get; set; }
+    /// <summary>Recoveries since an action of this step was last done (<see cref="Recovery.GivenUp"/>).</summary>
+    public int Recoveries { get; set; }
+    /// <summary>Short with no recovery to be had: when to look again.</summary>
+    [JsonIgnore] public double RecoverAt { get; set; }
+    /// <summary>What it is out of and why it can't get more, "" when it isn't short.</summary>
+    [JsonIgnore] public string ShortWhy { get; set; } = "";
     /// <summary>Smithing and Beastcrafting: use the recipe's other mode (Sacrificial Anvil, Astral Offerings) where
     /// unlocked. Never for steps that count items. Most GP uses the anvil without asking.</summary>
     public bool UseRewardMode { get; set; }
@@ -228,9 +239,16 @@ public sealed class Step
 
     public Step Copy() => new()
     {
-        Action = Action, Goal = Goal, Amount = Amount, Skill = Skill, SkillName = SkillName, Item = Item, ItemName = ItemName, Opens = Opens, Group = Group, GroupName = GroupName, Gear = Gear, Weapon = Weapon, Stance = Stance, Light = Light, Prayers = Prayers, Food = Food, Belt = Belt, SellOutput = SellOutput, Funding = Funding, UseRewardMode = UseRewardMode,
+        Action = Action, Goal = Goal, Amount = Amount, Skill = Skill, SkillName = SkillName, Item = Item, ItemName = ItemName, Opens = Opens, Group = Group, GroupName = GroupName, Gear = Gear, Weapon = Weapon, Stance = Stance, Light = Light, Prayers = Prayers, Food = Food, Belt = Belt, SellOutput = SellOutput, Funding = Funding, UseRewardMode = UseRewardMode, WhenShort = WhenShort,
         Or = Or.Select(g => g.Copy()).ToList(), OnlyIf = OnlyIf.Select(c => c.Copy()).ToList(), IfNot = IfNot,
     };
+
+    /// <summary>Time away runs on a clock of its own, hours ahead: times noted on it would hold the step up after.</summary>
+    internal void ClockChanged()
+    {
+        RetryAt = BestCheckAt = BeltCheckAt = LastRestart = RecoverAt = 0;
+        FailedUntil.Clear();
+    }
 
     public void Reset()
     {
@@ -241,8 +259,9 @@ public sealed class Step
         Deaths = DeathsNoted = 0;
         LastLoss = "";
         RunEnded = false;
-        Restarts = Tries = 0;
-        RetryAt = LastRestart = BestCheckAt = 0;
+        Restarts = Tries = Recoveries = 0;
+        RetryAt = LastRestart = BestCheckAt = RecoverAt = 0;
+        ShortWhy = "";
         Resolved = null;
         MasteryTask = null;
         FailedUntil.Clear();
@@ -351,8 +370,13 @@ public sealed class QueueState
     public bool FoodSelfFund { get; set; }
     /// <summary>Fastest XP gathering its own ingredients buys what no skill makes from the shop (earning the GP first).</summary>
     public bool SelfBuys { get; set; } = true;
-    /// <summary>Ways Plan an item and "Make what it needs first" don't use (<see cref="Planner.AvoidKinds"/> keys).</summary>
+    /// <summary>Ways Plan an item doesn't use (<see cref="Planner.AvoidKinds"/> keys).</summary>
     public HashSet<string> PlanAvoid { get; set; } = new();
+    /// <summary>A step that is short of an ingredient gets more, then carries on (steps can choose otherwise).</summary>
+    public bool Recover { get; set; } = true;
+    /// <summary>Ways a recovery and "Make what it needs first" don't use, as <see cref="PlanAvoid"/>. Null in a queue
+    /// file without it: loading one starts it as a copy of that.</summary>
+    public HashSet<string>? RecoverAvoid { get; set; }
     /// <summary>Turn on a waiting rare event bonus (Aurora and the like) for the skill a step is training.</summary>
     public bool RareEvents { get; set; } = true;
     /// <summary>History keeps this many lines (in the tab and on disk); older ones are dropped.</summary>
@@ -570,6 +594,7 @@ sealed class Queue
     {
         _character = character;
         State = Read(LiveFile) ?? new QueueState();
+        State.RecoverAvoid ??= new(State.PlanAvoid);
         ShareOptions();
         LoadHistory();
         Status = State.Running ? "Resuming" : CanResume ? "Paused" : "Not running";
@@ -1114,6 +1139,7 @@ sealed class Queue
     /// </summary>
     internal static void KeepProgress(Step was, Step now, Func<StepGoal, int>? count = null)
     {
+        now.Recovers = was.Recovers;
         if (!was.Begun && !was.Done) return;
         if (was.Action.Entity != now.Action.Entity || was.Action.Target != now.Action.Target || was.Action.Area != now.Action.Area) return;
         now.Begun = was.Begun;
@@ -1333,8 +1359,18 @@ sealed class Queue
 
     static string ItemName(PlanData data, string item) => data.Items.TryGetValue(item, out string? name) ? name : item;
 
+    /// <summary>A plan for everything a step needs, and its steps. All of it goes in, so making one ingredient doesn't
+    /// use up the bank's stock of another.</summary>
+    (List<PlanLine> Lines, List<Step> Steps) PlanNeeds(Game game, PlanData data, List<(Recovery.Need Need, int Have)> needs)
+    {
+        var planner = new Planner(data, game, avoid: State.RecoverAvoid);
+        List<PlanLine> lines = planner.PlanMany(needs.Select(n => (n.Need.Item, n.Need.Amount)));
+        planner.ResolveIds(lines);
+        return (lines, planner.ToSteps(lines));
+    }
+
     /// <summary>
-    /// Plans what a making step is short of (<see cref="Shortfall"/>) and puts those steps right before it, in its
+    /// Plans a step's shortfall (<see cref="Shortfall"/>) and puts those steps right before it, in its
     /// group. Returns how many steps went in (0: nothing missing, or the planner has no way).
     /// </summary>
     public int MakeNeedsFirst(Game game, Step s)
@@ -1343,10 +1379,7 @@ sealed class Queue
         if (data == null) return 0;
         var shortfall = Shortfall(game, data, s);
         if (shortfall.Count == 0) return 0;
-        var planner = new Planner(data, game, avoid: State.PlanAvoid);
-        List<PlanLine> lines = planner.PlanMany(Needs(game, data, s).Select(n => (n.Need.Item, n.Need.Amount)));
-        planner.ResolveIds(lines);
-        List<Step> steps = planner.ToSteps(lines);
+        List<Step> steps = PlanNeeds(game, data, Needs(game, data, s)).Steps;
         if (steps.Count == 0) return 0;
         Change("plan what a step needs", () =>
         {
@@ -1401,6 +1434,16 @@ sealed class Queue
             if (s is not { Begun: true, Waiting: false } || !s.Has(Goal.Times) || s.CountKey != key) return;
             s.TimesDone++;
             _countDirty = true;
+        }
+    }
+
+    /// <summary>One action performed, whatever a Times goal counts (a trap that caught nothing too): the step the queue
+    /// is on got going, so its recoveries count from none again. Raised as <see cref="Counted"/> is.</summary>
+    void Performed(string entity)
+    {
+        lock (_gate)
+        {
+            if (State.Running && State.Steps.FirstOrDefault(x => !x.Done) is { } s && Recovery.Performed(s, entity)) _countDirty = true;
         }
     }
 
@@ -1492,6 +1535,7 @@ sealed class Queue
             {
                 // Raised for every finished action (also on the offline thread).
                 if (sender is not ActionComponent c || c.Entity is GamesByMalcs.Melvor2.Entities.Combat.CombatEntity) return;
+                if (!e.IsSubAction) Performed(c.Entity.Id);
                 if (CountsAsDone(c.GetType(), e)) Counted(c.Entity.Id);
             });
             foreach (GameEntity ent in game.Entities.GetAllObjects())
@@ -2036,7 +2080,7 @@ sealed class Queue
         {
             _hadOffline = false;
             _nextCheck = _nextSlayer = _nextFeed = _buffAt = _nextFightFeed = 0;
-            foreach (Step x in State.Steps) { x.RetryAt = x.BestCheckAt = x.BeltCheckAt = x.LastRestart = 0; x.FailedUntil.Clear(); }
+            foreach (Step x in State.Steps) x.ClockChanged();
             int moved = State.Steps.Count(x => x.Done) - _offlineSteps;
             if (moved > 0) Note($"While the game was closed, the queue finished {moved} step{(moved == 1 ? "" : "s")}.");
             if (_offlineAte.Count > 0)
@@ -2139,11 +2183,13 @@ sealed class Queue
         }
         _bankFullNoted = false;
 
+        bool changed = false;
+        List<Step> spent = Recovery.Spent(State.Steps);
+        if (spent.Count > 0) changed = State.Steps.RemoveAll(spent.Contains) > 0;
         List<Step> current = CurrentSteps().ToList();
         if (current.Count == 0) { Finish(game, now); return; }
         _loopAt = 0;
 
-        bool changed = false;
         long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
         foreach (Step s in current) changed |= Run(game, s, now);
         Took("steps", t0);
@@ -2411,6 +2457,9 @@ sealed class Queue
             foreach (StepGoal g in s.Goals)
                 if (g.Held is int held) { g.StartCount = BankCount(game, g.Item) - held; g.Held = null; }
 
+        // Too little in the bank for its next action: get the rest of what it needs first.
+        if (Recover(game, s, act, now)) return true;
+
         if (!s.Begun || s.Waiting)
         {
             if (now < s.RetryAt) return switched;
@@ -2509,6 +2558,7 @@ sealed class Queue
                 if (why.StartsWith("locked: ")) return Skip(s, $"{Label(s)}: not started, {why[8..]}");
                 // Cannot start (usually missing materials or a level). Wait and retry; give up after about 10 minutes,
                 // or after a minute when nothing else could use the time.
+                if (s.ShortWhy.Length > 0) why = s.ShortWhy;
                 s.Tries++;
                 if (s.Tries > 30 || (State.Idle == null && s.Tries > 3))
                     return Skip(s, $"{Label(s)}: {why}");
@@ -2869,6 +2919,56 @@ sealed class Queue
         s.RetryAt = 0;
         s.State = "waiting: gathering the ingredients first";
         Note($"{Label(s)}: gathering the ingredients for {act.Label} ({steps.Count} step{(steps.Count == 1 ? "" : "s")}), then making");
+        return true;
+    }
+
+    /// <summary>
+    /// A step whose next action can't start because the bank has too few of an ingredient: plans everything the rest of
+    /// it needs, in steps put before this one, which waits and resumes after them with its progress kept. With no plan
+    /// that works now, or when that didn't get it going (<see cref="Recovery.GivenUp"/>), the step goes on as if this
+    /// were off, saying what it is out of. Returns true when steps went in.
+    /// </summary>
+    bool Recover(Game game, Step s, ActionRef act, double now)
+    {
+        if (!Recovery.On(s, State.Recover)) { s.ShortWhy = ""; return false; }
+        if (now < s.RecoverAt || (s.Waiting && now < s.RetryAt)) return false;
+        // An action underway stops by itself when there is too little for the next.
+        bool running = Starter.IsRunning(game, act);
+        if (Ingredients.Underway(running, (Starter.Component(game, act) as HerbloreActionComponent)?.CreatingRecipe?.State)) return false;
+        if (Met(game, s) != null || Catalog.Shut(game, act).Length > 0) return false;
+        // A hunt's rate can still name a trap that has run out while another, or going trapless, will do.
+        if (Hunting.Animal(game, act) is { } animal && Hunting.CanStart(game, animal, State.HuntTune)) { s.ShortWhy = ""; return false; }
+        PlanData? data = PlanData.Get(Folder, Log);
+        if (data == null) return false;
+        var needs = Needs(game, data, s);
+        var lacks = needs.Where(n => Ingredients.Short(n.Have, keep: 0, n.Need.Start, underway: false)).Select(n => n.Need.Item).ToList();
+        s.ShortWhy = "";
+        if (lacks.Count == 0) return false;
+
+        string outOf = "out of " + string.Join(" and ", lacks.Select(i => ItemName(data, i)));
+        string why = "making more didn't get it going";
+        var steps = new List<Step>();
+        if (!Recovery.GivenUp(s.Recoveries))
+        {
+            var (lines, planned) = PlanNeeds(game, data, needs);
+            why = Recovery.Refusal(lines, needs.Where(n => n.Need.Amount > n.Have).Select(n => n.Need.Item));
+            if (why.Length == 0) steps = planned;
+        }
+        if (steps.Count == 0)
+        {
+            s.ShortWhy = $"{outOf} ({why})";
+            s.RecoverAt = now + RetryWait;
+            return false;
+        }
+
+        if (running) Starter.Component(game, act)?.TryStop(true);
+        s.Recoveries++;
+        Edit(() => State.Steps.InsertRange(State.Steps.IndexOf(s), Recovery.MarkFor(s, steps)));
+        s.Waiting = true;
+        s.RetryAt = 0;
+        s.Tries = 0;
+        s.State = "waiting: making what it needs first";
+        Note($"{Label(s)}: {outOf}; making what the rest needs first ({steps.Count} step{(steps.Count == 1 ? "" : "s")}), then back to this");
         return true;
     }
 
