@@ -1303,37 +1303,35 @@ sealed class Queue
         return cap > 0 ? cap : 120;
     }
 
-    /// <summary>
-    /// What a making step is short of to reach its goal: each ingredient (planner id) with how many the rest of the
-    /// step uses and how many the bank holds, only where the bank holds too few. Empty for anything else.
-    /// </summary>
-    public static List<(string Item, string Name, int Need, int Have)> Shortfall(Game game, PlanData data, Step s)
+    /// <summary>Everything the rest of a step with an item or Times goal uses (<see cref="Recovery.Needs"/>), with how
+    /// many the bank holds. Empty for a step that picks its own actions, or uses nothing.</summary>
+    static List<(Recovery.Need Need, int Have)> Needs(Game game, PlanData data, Step s)
     {
-        var list = new List<(string, string, int, int)>();
-        if (s.IsErrand || s.IsBest || s.IsSlayer || !s.CountsItems) return list;
-        PlanData.Rate? r = Starter.RateFor(game, data, s.Action);
-        if (r == null || r.In.Count == 0) return list;
-        // With several item goals the one reached first ends the step, so only that much is needed.
-        double make = 0, outPer = 0;
-        foreach (StepGoal g in s.Goals.Where(x => x.Goal is Goal.BankCount or Goal.MoreItems))
+        var list = new List<(Recovery.Need, int)>();
+        if (s.IsErrand || s.IsBest || s.IsSlayer || !(s.CountsItems || s.Has(Goal.Times))) return list;
+        if (Starter.RateFor(game, data, s.Action) is not { In.Count: > 0 } rate) return list;
+        var goals = s.Goals.Where(g => g.Goal is Goal.BankCount or Goal.MoreItems or Goal.Times).Select(g => g.Goal switch
         {
-            string item = Catalog.Local(g.Item);
-            double per = r.Out.FirstOrDefault(x => x.Item == item).PerHour;
-            if (per <= 0) continue;
-            double left = g.Goal == Goal.BankCount ? g.Amount - BankCount(game, g.Item) : g.Amount - (s.Begun ? Gained(game, g) : 0);
-            if (left <= 0) return list;
-            if (outPer <= 0 || left / per < make / outPer) (make, outPer) = (left, per);
-        }
-        if (outPer <= 0) return list;
-        foreach (var (input, _) in r.In)
+            Goal.Times => ((string?)null, (double)(g.Amount - (s.Begun ? s.TimesDone : 0))),
+            Goal.BankCount => (Catalog.Local(g.Item), g.Amount - BankCount(game, g.Item)),
+            _ => (Catalog.Local(g.Item), g.Amount - (s.Begun ? Gained(game, g) : 0)),
+        });
+        foreach (Recovery.Need need in Recovery.Needs(rate, goals))
         {
-            int need = (int)Math.Ceiling(r.Needs(input, make, outPer) - 1e-9);
-            string? full = Catalog.Items(game).Select(i => i.Id).FirstOrDefault(id => Catalog.Local(id) == input);
-            int have = full == null ? 0 : BankCount(game, full);
-            if (need > have) list.Add((input, data.Items.TryGetValue(input, out string? n) ? n : input, need, have));
+            string? full = Catalog.Items(game).Select(i => i.Id).FirstOrDefault(id => Catalog.Local(id) == need.Item);
+            list.Add((need, full == null ? 0 : BankCount(game, full)));
         }
         return list;
     }
+
+    /// <summary>
+    /// A step's shortfall: each ingredient (planner id) with how many the rest of the step uses and how many the bank
+    /// holds, only where the bank holds too few. Empty for a step without an item or Times goal.
+    /// </summary>
+    public static List<(string Item, string Name, int Need, int Have)> Shortfall(Game game, PlanData data, Step s) =>
+        Needs(game, data, s).Where(n => n.Need.Amount > n.Have).Select(n => (n.Need.Item, ItemName(data, n.Need.Item), n.Need.Amount, n.Have)).ToList();
+
+    static string ItemName(PlanData data, string item) => data.Items.TryGetValue(item, out string? name) ? name : item;
 
     /// <summary>
     /// Plans what a making step is short of (<see cref="Shortfall"/>) and puts those steps right before it, in its
@@ -1346,7 +1344,7 @@ sealed class Queue
         var shortfall = Shortfall(game, data, s);
         if (shortfall.Count == 0) return 0;
         var planner = new Planner(data, game, avoid: State.PlanAvoid);
-        List<PlanLine> lines = planner.PlanMany(shortfall.Select(x => (Item: x.Item, Target: x.Need)));
+        List<PlanLine> lines = planner.PlanMany(Needs(game, data, s).Select(n => (n.Need.Item, n.Need.Amount)));
         planner.ResolveIds(lines);
         List<Step> steps = planner.ToSteps(lines);
         if (steps.Count == 0) return 0;
